@@ -65,6 +65,40 @@ def test_session_command_with_data(setup_test_environment, tmp_path):
     # Should display the session data
 
 
+def test_session_command_with_null_reference_metadata(setup_test_environment):
+    """'starbash select list' must not crash when a session's reference has no metadata.
+
+    Regression for a Sentry AttributeError("'NoneType' object has no attribute
+    'get'") in do_list_sessions.  search_session() LEFT JOINs the reference image
+    and exposes its ``metadata`` column; when that is NULL (e.g. the referenced
+    image row no longer exists) the session dict carries ``metadata: None``, and
+    the old code ``sess["metadata"].get("OBJECT")`` blew up.  Listing must simply
+    fall back to the normalized target name instead.
+    """
+    data_dir = setup_test_environment["data_dir"]
+    with Database(base_dir=data_dir) as db:
+        db.upsert_repo("file:///tmp/test_repo")
+
+        # Point at an image id that does not exist so the LEFT JOIN returns NULL.
+        session = {
+            get_column_name(Database.START_KEY): "2023-10-15T20:30:00",
+            get_column_name(Database.END_KEY): "2023-10-15T22:30:00",
+            get_column_name(Database.FILTER_KEY): "Ha",
+            get_column_name(Database.IMAGETYP_KEY): "Light",
+            get_column_name(Database.OBJECT_KEY): "M31",
+            get_column_name(Database.TELESCOP_KEY): "Test Telescope",
+            get_column_name(Database.NUM_IMAGES_KEY): 10,
+            get_column_name(Database.EXPTIME_TOTAL_KEY): 600.0,
+            get_column_name(Database.EXPTIME_KEY): 120.0,
+            get_column_name(Database.IMAGE_DOC_KEY): 999999,
+        }
+        db.upsert_session(session)
+
+    result = runner.invoke(app, ["select", "list"])
+    assert result.exit_code == 0
+    # Should render the session even though its reference image has no metadata
+
+
 def test_repo_list_command(setup_test_environment):
     """Test 'starbash repo' command (default list behavior) - should not crash."""
     result = runner.invoke(app, ["repo"])
