@@ -1,6 +1,7 @@
 """Tests for the analytics module."""
 
 import os
+from importlib.metadata import PackageNotFoundError, version
 from unittest.mock import MagicMock, Mock, call, patch
 
 import pytest
@@ -9,6 +10,7 @@ from starbash.analytics import (
     DEFAULT_ANALYTICS_ENABLED,
     DEFAULT_ANALYTICS_INCLUDE_USER,
     NopAnalytics,
+    _starbash_version,
     analytics_allowed,
     analytics_enabled,
     analytics_exception,
@@ -54,6 +56,10 @@ class TestAnalyticsSetup:
         assert "dsn" in call_kwargs
         assert call_kwargs["enable_logs"] is True
         assert call_kwargs["traces_sample_rate"] == 1.0
+        # Sentry's release is wired to the installed starbash version so crash
+        # reports can be grouped/filtered by deployment and old-version noise
+        # (e.g. the 0.1.9 report that predates a fix in a later release) is obvious.
+        assert call_kwargs["release"] == version("starbash")
 
     @patch("sentry_sdk.init")
     @patch("sentry_sdk.set_user")
@@ -81,6 +87,22 @@ class TestAnalyticsSetup:
 
         analytics_setup(allowed=False)
         assert starbash.analytics.analytics_allowed is False
+
+
+class TestStarbashVersion:
+    """Sanity checks for the helper behind Sentry's ``release``."""
+
+    def test_returns_installed_version(self):
+        """The version used for the Sentry release matches importlib.metadata."""
+        assert _starbash_version() == version("starbash")
+
+    def test_falls_back_to_none_when_not_installed(self):
+        """A missing distribution must not block analytics initialisation."""
+        with patch(
+            "starbash.analytics.version",
+            side_effect=PackageNotFoundError("No package metadata was found for starbash"),
+        ):
+            assert _starbash_version() is None
 
 
 class TestAnalyticsShutdown:

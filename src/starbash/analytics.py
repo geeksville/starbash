@@ -2,6 +2,7 @@ import logging
 import os
 import platform
 import types
+from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
 from sentry_sdk.integrations.excepthook import ExcepthookIntegration
@@ -56,6 +57,19 @@ def analytics_include_user(repo: Any) -> bool:
     return bool(repo.get("analytics.include_user", DEFAULT_ANALYTICS_INCLUDE_USER))
 
 
+def _starbash_version() -> str | None:
+    """Return the installed starbash version, or None if it isn't installed.
+
+    Mirrors the lookup used in ``app.py`` / ``check_version.py``.  It can fail
+    when running from an uninstalled source checkout or a bare source bundle, so
+    we never let a missing distribution stop analytics from initialising.
+    """
+    try:
+        return version("starbash")
+    except PackageNotFoundError:
+        return None
+
+
 def analytics_setup(allowed: bool = False, user_email: str | None = None) -> None:
     global analytics_allowed
     analytics_allowed = allowed
@@ -72,6 +86,7 @@ def analytics_setup(allowed: bool = False, user_email: str | None = None) -> Non
         )
         sentry_sdk.init(
             dsn="https://e9496a4ea8b37a053203a2cbc10d64e6@o209837.ingest.us.sentry.io/4510264204132352",
+            release=_starbash_version(),
             data_collection={},
             enable_logs=True,
             traces_sample_rate=1.0,
