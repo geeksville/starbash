@@ -20,7 +20,7 @@ from starbash.doit import (
     my_builtin_task,
 )
 from starbash.exception import FilesystemUnavailableError
-from starbash.fits import canonical_fits_path, resolve_fits_variant
+from starbash.fits import canonical_fits_path, resolve_declared_outputs, resolve_fits_variant
 from starbash.url import make_file_url
 
 
@@ -142,6 +142,48 @@ class TestStarbashDoit:
             "sample_task",
         ]
         assert {event.data["reason"] for event in finished} == {None, "Current"}
+
+    def test_fits_sibling_target_is_current_not_regenerated(self, tmp_path):
+        """A master declared as ``.fit`` but written as ``.fits`` stays current.
+
+        This is the regression behind the ldn1235 bug: the master repo declares
+        ``master_flat_None_gain100.fit`` while the (new) Siril writes
+        ``master_flat_None_gain100.fits``.  ``_create_task_dict`` resolves the
+        declared target to the on-disk spelling (``resolve_declared_outputs``),
+        so doit sees the existing file as the target and does *not* rerun the
+        flat -- and therefore does not rerun light calibration, stacking, etc.
+        With the *unresolved* declared path as the target, doit always expects
+        a file that does not exist and reruns the stage on every run.
+        """
+        on_disk = tmp_path / "master_flat_None_gain100.fits"
+        on_disk.write_bytes(b"data")
+        declared = str(tmp_path / "master_flat_None_gain100.fit")
+
+        # What _create_task_dict now passes to doit.
+        resolved = resolve_declared_outputs([declared])
+        assert resolved == [str(on_disk)]
+
+        captured: list[events.Event] = []
+        unsubscribe = events.subscribe(captured.append)
+        try:
+            doit = StarbashDoit()
+            doit.add_task(
+                {
+                    **my_builtin_task,
+                    "name": "master_flat",
+                    "targets": resolved,
+                    "uptodate": [True],
+                }
+            )
+            assert doit.run(["master_flat"]) == 0
+        finally:
+            unsubscribe()
+
+        finished = [event for event in captured if event.kind == events.EVENT_TASK_FINISHED]
+        # The echo action must not have run (that is what would regenerate the flat).
+        assert len(finished) == 1
+        assert finished[0].data["task"] == "master_flat"
+        assert finished[0].data["reason"] == "Current"
 
     def test_run_list_with_status(self, capsys):
         """Test that run method works with list options."""
@@ -267,6 +309,47 @@ class TestResolveFitsVariant:
         )
         assert canonical_fits_path("/work/frames.seq") == "/work/frames.seq"
 
+
+class TestResolveDeclaredOutputs:
+    """Declared task targets must accept either .fit or .fits on disk.
+
+    Regression: the master repo declares ``master_flat_None_gain100.fit`` but
+    the (new) installed Siril writes ``master_flat_None_gain100.fits``.  Doit
+    checks its ``targets`` by exact path, so the declared target looked
+    missing and the flat (then light calibration, then stacking) was
+    regenerated on every run -- even though the master was already on disk.
+    """
+
+    def test_declared_fit_resolves_to_ondisk_fits(self, tmp_path):
+        written = tmp_path / "master_flat_None_gain100.fits"
+        written.write_bytes(b"data")
+        declared = str(tmp_path / "master_flat_None_gain100.fit")
+
+        assert resolve_declared_outputs([declared]) == [str(written)]
+
+    def test_declared_fits_resolves_to_ondisk_fit(self, tmp_path):
+        written = tmp_path / "master_dark_120s_gain100.fit"
+        written.write_bytes(b"data")
+        declared = str(tmp_path / "master_dark_120s_gain100.fits")
+
+        assert resolve_declared_outputs([declared]) == [str(written)]
+
+    def test_keeps_declared_path_when_neither_spelling_exists(self, tmp_path):
+        declared = str(tmp_path / "master_flat_None_gain100.fit")
+
+        assert resolve_declared_outputs([declared]) == [declared]
+
+    def test_keeps_path_when_declared_spelling_exists(self, tmp_path):
+        declared_path = tmp_path / "master_flat_None_gain100.fit"
+        declared_path.write_bytes(b"data")
+
+        assert resolve_declared_outputs([str(declared_path)]) == [str(declared_path)]
+
+    def test_non_fits_outputs_pass_through(self, tmp_path):
+        seq = str(tmp_path / "r_osc_.seq")
+
+        assert resolve_declared_outputs([seq]) == [seq]
+
     def test_post_process_records_the_file_siril_actually_wrote(self, tmp_path):
         """The reported failure: declared ``.fit``, Siril wrote ``.fits``."""
         written = tmp_path / "master_bias_gain100.fits"
@@ -291,8 +374,14 @@ class TestResolveFitsVariant:
 
         assert recorded == [written]
 
-    def test_normalize_renames_sibling_to_declared_spelling(self, tmp_path):
-        """After a tool run the on-disk file matches the declared target."""
+    def test_normalize_records_ondisk_sibling_spelling(self, tmp_path):
+        """After a tool run the recorded output points at the file that exists.
+
+        Siril's saved-extension preference (.fit vs .fits) may differ from the
+        declared spelling; the on-disk file is the source of truth and the
+        record must follow it (the file itself is not renamed -- either suffix
+        is acceptable, and other workflows may reference either one).
+        """
         from starbash.doit import _normalize_declared_outputs
 
         written = tmp_path / "master_bias_gain100.fits"
@@ -302,16 +391,33 @@ class TestResolveFitsVariant:
             base=str(tmp_path),
             image_rows=[{"abspath": str(declared), "path": declared.name}],
         )
-        task_dict = {"meta": {"context": {"output": output}}}
 
-        _normalize_declared_outputs(task_dict)
+        # Production call shape: ToolAction passes task.meta (the meta dict).
+        _normalize_declared_outputs({"context": {"output": output}, "stage": {}})
 
-        assert declared.exists()
-        assert not written.exists()
-        assert output.image_rows == [{"abspath": str(declared), "path": declared.name}]
+        assert written.exists()  # never renamed away
+        assert not declared.exists()
+        assert output.image_rows == [{"abspath": str(written), "path": declared.name}]
+
+    def test_normalize_accepts_task_dict_shape(self, tmp_path):
+        """The same normalization works when handed a full task dict."""
+        from starbash.doit import _normalize_declared_outputs
+
+        written = tmp_path / "master_bias_gain100.fits"
+        written.write_bytes(b"data")
+        declared = tmp_path / "master_bias_gain100.fit"
+        output = FileInfo(
+            base=str(tmp_path),
+            image_rows=[{"abspath": str(declared), "path": declared.name}],
+        )
+
+        _normalize_declared_outputs({"meta": {"context": {"output": output}}})
+
+        assert written.exists()
+        assert output.image_rows == [{"abspath": str(written), "path": declared.name}]
 
     def test_normalize_leaves_matching_spelling_alone(self, tmp_path):
-        """No rename when Siril wrote the declared spelling."""
+        """No change when Siril wrote the declared spelling."""
         from starbash.doit import _normalize_declared_outputs
 
         declared = tmp_path / "master_bias_gain100.fit"
@@ -324,6 +430,7 @@ class TestResolveFitsVariant:
         _normalize_declared_outputs({"meta": {"context": {"output": output}}})
 
         assert declared.exists()
+        assert output.image_rows == [{"abspath": str(declared), "path": declared.name}]
 
 
 class TestToolActionFilesystemErrors:

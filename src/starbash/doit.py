@@ -22,7 +22,7 @@ from starbash import InputDef, events
 from starbash.database import ImageRow
 from starbash.doit_types import TaskDict
 from starbash.exception import FilesystemUnavailableError, UserHandledError
-from starbash.fits import FITS_VARIANT_SUFFIXES, resolve_fits_variant
+from starbash.fits import resolve_fits_variant
 from starbash.os import symlink_or_copy
 from starbash.paths import get_user_cache_dir
 from starbash.tool.base import Tool
@@ -174,41 +174,26 @@ def cleanup_temporaries(stage: Any, context: dict[str, Any]) -> None:
 
 
 def _normalize_declared_outputs(task_dict: TaskDict) -> None:
-    """Rename on-disk FITS siblings to the declared output spelling.
+    """Record declared outputs under the FITS spelling that actually exists.
 
     Siril appends its *saved* extension (``.fit``/``.fits``) to an
     extension-less ``-out`` path, so a recipe declaring ``master.fit`` gets
     ``master.fits`` on machines whose preference is ``.fits``. Doit checks its
-    ``targets`` by exact path; a spelling mismatch makes every run look
-    out-of-date (or, for masters, makes ``add_image`` index a file that was
-    never created). After the tool runs, bring the on-disk file to the
-    declared spelling.
+    ``targets`` by exact path, and downstream lookups key on the recorded
+    abspath; both must point at the file that really exists.  We deliberately
+    do *not* rename the on-disk file to the declared spelling: other tools and
+    workflows may reference either suffix (they are sometimes mixed), so
+    starbash accepts whichever Siril wrote and just re-points its own records
+    at it.
+
+    Accepts either a full task dict (with a ``meta`` key) or the meta dict
+    itself -- the shape ``ToolAction`` holds (``self.task.meta``) -- so the
+    production call site and the unit tests both work.
     """
-    context = (task_dict.get("meta", {}) or {}).get("context", {})
-    output = context.get("output")
-    rows: list[ImageRow] = []
-    if isinstance(output, FileInfo):
-        rows = list(output.image_rows or [])
-        candidates = [Path(img["abspath"]) for img in rows if img.get("abspath")]
-        if output.full is not None and not rows:
-            candidates = [Path(output.full)]
-    else:
-        candidates = []
-    for declared in candidates:
-        if declared.suffix.lower() not in FITS_VARIANT_SUFFIXES or declared.exists():
-            continue
-        sibling = declared.with_suffix(".fits" if declared.suffix.lower() == ".fit" else ".fit")
-        if sibling.exists():
-            try:
-                sibling.rename(declared)
-            except OSError:
-                logging.warning(
-                    "FITS sibling %s exists but could not be renamed to declared %s",
-                    sibling,
-                    declared,
-                )
-            else:
-                logging.debug("Renamed %s to declared output %s", sibling, declared)
+    meta = task_dict.get("meta")
+    if not isinstance(meta, dict):
+        meta = task_dict
+    output = (meta.get("context") or {}).get("output")
     if isinstance(output, FileInfo) and output.image_rows:
         for img in output.image_rows:
             resolved = resolve_fits_variant(img.get("abspath", ""))

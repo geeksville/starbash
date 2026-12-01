@@ -45,7 +45,7 @@ from starbash.exception import (
     raise_missing_repo,
 )
 from starbash.filtering import FallbackToImageException, filter_by_requires
-from starbash.fits import canonical_fits_path
+from starbash.fits import canonical_fits_path, resolve_declared_outputs
 from starbash.preferences import auto_reindex_enabled
 from starbash.processed_target import ProcessedTarget
 from starbash.processing_like import ProcessingLike
@@ -630,7 +630,7 @@ class Processing(ProcessingLike):
                 continue
             label = pt.run_label(meta.get("context") or {})
             outputs_by_label.setdefault(label, set()).update(
-                os.path.realpath(str(p)) for p in targets
+                canonical_fits_path(os.path.realpath(str(p))) for p in targets
             )
 
         # Culling can only help when there is more than one master run to choose
@@ -1275,11 +1275,21 @@ class Processing(ProcessingLike):
 
         targets = self._stage_output_files(stage)
 
+        # Resolve declared output paths to the on-disk FITS variant so doit's
+        # exact-path target check accepts either ".fit" or ".fits" (Siril
+        # appends its saved extension to extension-less -out paths, so a repo
+        # declaring master_flat_None_gain100.fit may be written as
+        # master_flat_None_gain100.fits by the installed Siril).  Without this,
+        # an existing master in the other spelling looks "missing" and the
+        # stage -- then everything that consumes its output (light
+        # calibration, stacking, ...) -- is regenerated on every run.
+        declared_targets = resolve_declared_outputs(expand_context_list(targets, self.context))
+
         task_dict: TaskDict = {
             "name": task_name,
             "file_dep": expand_context_list(file_deps, self.context),
             # FIXME, we should probably be using something more structured than bare filenames - so we can pass base source and confidence scores
-            "targets": expand_context_list(targets, self.context),
+            "targets": declared_targets,
             "meta": {
                 "context": _clone_context(self.context),
                 "stage": stage,  # The stage we came from - used later in culling/handling conflicts

@@ -10,6 +10,7 @@ __all__ = [
     "canonical_fits_path",
     "read_dimensions",
     "read_fits_header",
+    "resolve_declared_outputs",
     "resolve_fits_variant",
     "signal_scale",
 ]
@@ -53,6 +54,30 @@ def canonical_fits_path(path: str | Path) -> str:
         if lower.endswith(suffix):
             return text[: -len(suffix)] + ".fit"
     return text
+
+
+def resolve_declared_outputs(paths: list[str]) -> list[str]:
+    """Map declared output paths onto whichever FITS spelling exists on disk.
+
+    Siril appends its *saved* extension (``.fit`` or ``.fits``, per its
+    config) to extension-less ``-out`` paths, so a repo/recipe that declares
+    ``...master_flat_None_gain100.fit`` may find Siril wrote
+    ``...master_flat_None_gain100.fits``. Doit checks its ``targets`` by exact
+    path, so a spelling mismatch makes every run look out-of-date -- and, for
+    a master flat, the flat (then light calibration, then stacking) is
+    regenerated with each run. Resolving each declared target to the spelling
+    that actually exists lets doit treat either suffix as the output being
+    present; when neither exists (a genuine first generation) the declared
+    path is kept so the task still runs.
+
+    Args:
+        paths: Declared (already context-expanded) output paths.
+
+    Returns:
+        The declared paths, each replaced by its on-disk variant when the
+        other spelling of the file exists.  Non-FITS paths pass through.
+    """
+    return [str(resolve_fits_variant(p)) for p in paths]
 
 
 def _json_safe(value: Any) -> Any:
