@@ -4,6 +4,8 @@ import gc
 import logging
 import os
 import sys
+import tempfile
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -11,6 +13,32 @@ import pytest
 from starbash import doit_types, paths
 
 logger = logging.getLogger(__name__)
+
+# --- Siril config isolation -------------------------------------------------
+#
+# Every `siril-cli` invocation reads the user's Siril config at startup
+# (`checkinitfile()`) and rewrites it at exit (`writeinitfile()`), persisting
+# the `-d` working directory it was given.  Under pytest-xdist several workers
+# run real-Siril tests (test_sho_palette.py, test_merge_stars.py) at the same
+# time, so up to four processes read+rewrite that one shared file
+# concurrently.  POSIX tolerates the collision (GLib writes via an atomic
+# temp+rename), but Windows' file-locking semantics do not: a worker can hit
+# the file mid-rewrite, `checkinitfile()` fails, and Siril exits 1 with
+# "Could not load or create settings file" - the Windows-only
+# `siril-cli ... failed with exit code 1` CI failure.
+#
+# Point every Siril this test session spawns at a private config home instead.
+# GLib's `g_get_user_config_dir()` honours XDG_CONFIG_HOME on Linux, macOS and
+# Windows (falling back to APPDATA/LOCALAPPDATA on older Windows builds), so
+# setting all three per test *process* gives each xdist worker its own Siril
+# config.  Within a worker the tests are sequential, so no worker ever races
+# itself.  As a bonus the real-Siril tests no longer depend on the
+# developer's ambient Siril preferences (CI already runs them against a fresh
+# default config on the Linux flatpak, so a default config is proven fine).
+_SIRIL_CONFIG_HOME = Path(tempfile.mkdtemp(prefix="starbash-tests-siril-config-"))
+os.environ["XDG_CONFIG_HOME"] = str(_SIRIL_CONFIG_HOME)
+os.environ["APPDATA"] = str(_SIRIL_CONFIG_HOME)
+os.environ["LOCALAPPDATA"] = str(_SIRIL_CONFIG_HOME)
 
 # Qt tests (marked `gui`) must never need a display.  Set this before any
 # QApplication is created so `pytest -m gui` works on headless CI runners.
