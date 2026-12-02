@@ -107,6 +107,29 @@ if os.environ.get("STARBASH_SKIP_QT_LOAD_CHECK") != "1":
     _fail_early_if_qt_cannot_load()
 
 
+def _restore_pyside6_version_attribute() -> None:
+    """Give pytest-qt the ``PySide6.__version__`` it reads at session start.
+
+    PySide6 6.12 dropped the top-level ``PySide6.__version__`` attribute (the
+    version now lives only on ``shiboken6.__version__``), but pytest-qt 4.5.0
+    still reads ``PySide6.__version__`` in its ``pytest_report_header`` hook -
+    which runs during ``pytest_sessionstart``, before a single test is
+    collected - so the whole run died with an INTERNALERROR.  Patch the
+    attribute back when it is missing; harmless on PySide6 releases that still
+    ship it.
+    """
+    try:
+        import PySide6
+        import shiboken6
+    except ImportError:  # PySide6 not installed at all; pytest-qt handles that
+        return
+    if not hasattr(PySide6, "__version__"):
+        PySide6.__version__ = shiboken6.__version__
+
+
+_restore_pyside6_version_attribute()
+
+
 def pytest_configure(config):
     """Enable tracemalloc so ResourceWarnings carry an allocation traceback.
 

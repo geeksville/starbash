@@ -88,16 +88,18 @@ def analytics_setup(allowed: bool = False, user_email: str | None = None) -> Non
             dsn="https://e9496a4ea8b37a053203a2cbc10d64e6@o209837.ingest.us.sentry.io/4510264204132352",
             release=_starbash_version(),
             data_collection={},
-            enable_logs=True,
             traces_sample_rate=1.0,
             disabled_integrations=[
                 ExcepthookIntegration()
             ],  # This line removes the aggressive unhandled exception catcher
             integrations=[
                 LoggingIntegration(
-                    level=starbash.log_filter_level,  # Capture INFO and above as breadcrumbs (used for exception reports)
+                    # sentry-sdk 3.0 renamed the integration's options: the old
+                    # `sentry_logs_level` (logs as events) is now `level`, and the
+                    # old `level` (breadcrumbs) is now `breadcrumb_level`.
+                    level=logging.INFO,  # Capture INFO and above as logs (general usage)
                     event_level=None,  # Don't automatically convert error messages to sentry events
-                    sentry_logs_level=logging.INFO,  # Capture INFO and above as logs (general usage)
+                    breadcrumb_level=starbash.log_filter_level,  # Capture INFO and above as breadcrumbs (used for exception reports)
                 ),
             ],
         )
@@ -179,7 +181,7 @@ class NopAnalytics:
     ) -> bool:
         return False
 
-    def set_data(self, key: str, value: Any) -> None:
+    def set_attribute(self, key: str, value: Any) -> None:
         pass
 
 
@@ -192,7 +194,13 @@ def analytics_start_span(**kwargs: Any) -> Any:
     if analytics_allowed:
         import sentry_sdk
 
-        return sentry_sdk.start_span(**kwargs)
+        # sentry-sdk 3.0 dropped the `op` kwarg on `start_span()` (OTel-style);
+        # carry the operation through as a span attribute instead.
+        op = kwargs.pop("op", None)
+        span = sentry_sdk.start_span(**kwargs)
+        if op is not None:
+            span.set_attribute("sentry.op", op)
+        return span
     else:
         return NopAnalytics()
 
@@ -202,12 +210,18 @@ def analytics_start_transaction(**kwargs: Any) -> Any:
     if analytics_allowed:
         import sentry_sdk
 
-        r = sentry_sdk.start_transaction(**kwargs)
+        # sentry-sdk 3.0 removed `start_transaction()` and the `op` kwarg on
+        # `start_span()`; `start_span()` with no active span creates the root
+        # span (the transaction now), so carry the operation as an attribute.
+        op = kwargs.pop("op", None)
+        r = sentry_sdk.start_span(**kwargs)
+        if op is not None:
+            r.set_attribute("sentry.op", op)
 
-        # include key OS info
-        r.set_data("os.name", platform.system())
-        r.set_data("os.release", platform.release())
-        r.set_data("os.architecture", platform.machine())
+        # include key OS info (sentry-sdk 3.0 renamed Span.set_data to set_attribute)
+        r.set_attribute("os.name", platform.system())
+        r.set_attribute("os.release", platform.release())
+        r.set_attribute("os.architecture", platform.machine())
 
         return r
     else:

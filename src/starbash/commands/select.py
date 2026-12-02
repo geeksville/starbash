@@ -195,8 +195,8 @@ def do_list_sessions(sb: Starbash, brief: bool = False) -> None:
             title=f"Sessions ({len(sessions)} selected out of {len_all})",
             header_style=TABLE_HEADER_STYLE,
         )
-        sb.analytics.set_data("session.num_selected", len(sessions))
-        sb.analytics.set_data("session.num_total", len_all)
+        sb.analytics.set_attribute("session.num_selected", len(sessions))
+        sb.analytics.set_attribute("session.num_total", len_all)
 
         table.add_column("Id", style=TABLE_COLUMN_STYLE, no_wrap=True)
         table.add_column("Date", style=TABLE_COLUMN_STYLE, no_wrap=True)
@@ -295,11 +295,11 @@ def do_list_sessions(sb: Starbash, brief: bool = False) -> None:
 
         # FIXME - move these analytics elsewhere so they can be reused when search_session()
         # is used to generate processing lists.
-        sb.analytics.set_data("session.total_images", total_images)
-        sb.analytics.set_data("session.total_exposure_seconds", int(total_seconds))
-        sb.analytics.set_data("session.telescopes", telescopes)
-        sb.analytics.set_data("session.filters", filters)
-        sb.analytics.set_data("session.image_types", image_types)
+        sb.analytics.set_attribute("session.total_images", total_images)
+        sb.analytics.set_attribute("session.total_exposure_seconds", int(total_seconds))
+        sb.analytics.set_attribute("session.telescopes", telescopes)
+        sb.analytics.set_attribute("session.filters", filters)
+        sb.analytics.set_attribute("session.image_types", image_types)
 
 
 @app.command(name="list")

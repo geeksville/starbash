@@ -5,6 +5,7 @@ from importlib.metadata import PackageNotFoundError, version
 from unittest.mock import MagicMock, Mock, call, patch
 
 import pytest
+from sentry_sdk.integrations.logging import LoggingIntegration
 
 from starbash.analytics import (
     DEFAULT_ANALYTICS_ENABLED,
@@ -54,12 +55,24 @@ class TestAnalyticsSetup:
         mock_init.assert_called_once()
         call_kwargs = mock_init.call_args.kwargs
         assert "dsn" in call_kwargs
-        assert call_kwargs["enable_logs"] is True
+        # sentry-sdk 3.0 removed the `enable_logs` init option - INFO+ logs are
+        # now captured through the LoggingIntegration's `level` argument instead.
+        assert "enable_logs" not in call_kwargs
         assert call_kwargs["traces_sample_rate"] == 1.0
         # Sentry's release is wired to the installed starbash version so crash
         # reports can be grouped/filtered by deployment and old-version noise
         # (e.g. the 0.1.9 report that predates a fix in a later release) is obvious.
         assert call_kwargs["release"] == version("starbash")
+        # 3.0's LoggingIntegration: `level` captures INFO+ as Sentry logs and
+        # `breadcrumb_level` captures INFO+ as breadcrumbs (used for exception
+        # reports) - the roles the pre-3.0 `sentry_logs_level`/`level` had.
+        logging_integration = next(
+            integration
+            for integration in call_kwargs["integrations"]
+            if isinstance(integration, LoggingIntegration)
+        )
+        assert logging_integration._logs_handler is not None
+        assert logging_integration._breadcrumb_handler is not None
 
     @patch("sentry_sdk.init")
     @patch("sentry_sdk.set_user")
@@ -250,12 +263,12 @@ class TestNopAnalytics:
         result = nop.__exit__(None, None, None)
         assert result is False
 
-    def test_nop_analytics_set_data_does_nothing(self):
-        """Test that set_data is a no-op."""
+    def test_nop_analytics_set_attribute_does_nothing(self):
+        """Test that set_attribute is a no-op."""
         nop = NopAnalytics()
         # Should not raise any errors
-        nop.set_data("key", "value")
-        nop.set_data("another", 123)
+        nop.set_attribute("key", "value")
+        nop.set_attribute("another", 123)
 
     def test_nop_analytics_used_in_with_statement(self):
         """Test NopAnalytics in actual with statement."""
@@ -283,7 +296,9 @@ class TestAnalyticsStartSpan:
 
         result = analytics_start_span(name="test", op="operation")
 
-        mock_start_span.assert_called_once_with(name="test", op="operation")
+        # sentry-sdk 3.0 dropped the `op` kwarg; it is carried as an attribute.
+        mock_start_span.assert_called_once_with(name="test")
+        mock_span.set_attribute.assert_called_once_with("sentry.op", "operation")
         assert result == mock_span
 
     def test_start_span_when_analytics_disabled(self, reset_analytics):
@@ -303,33 +318,30 @@ class TestAnalyticsStartSpan:
 
         starbash.analytics.analytics_allowed = True
 
-        analytics_start_span(
-            op="db.query", description="SELECT * FROM users", parent_span_id="abc123"
-        )
+        analytics_start_span(name="db.query", attributes={"db.statement": "SELECT * FROM users"})
 
         mock_start_span.assert_called_once_with(
-            op="db.query", description="SELECT * FROM users", parent_span_id="abc123"
+            name="db.query", attributes={"db.statement": "SELECT * FROM users"}
         )
 
 
 class TestAnalyticsStartTransaction:
     """Tests for analytics_start_transaction function."""
 
-    @patch("sentry_sdk.start_transaction")
-    def test_start_transaction_when_analytics_enabled(
-        self, mock_start_transaction, reset_analytics
-    ):
+    @patch("sentry_sdk.start_span")
+    def test_start_transaction_when_analytics_enabled(self, mock_start_span, reset_analytics):
         """Test that start_transaction returns Sentry transaction when enabled."""
         import starbash.analytics
 
         starbash.analytics.analytics_allowed = True
 
         mock_txn = MagicMock()
-        mock_start_transaction.return_value = mock_txn
+        mock_start_span.return_value = mock_txn
 
         result = analytics_start_transaction(name="test.transaction", op="test")
 
-        mock_start_transaction.assert_called_once_with(name="test.transaction", op="test")
+        mock_start_span.assert_called_once_with(name="test.transaction")
+        mock_txn.set_attribute.assert_any_call("sentry.op", "test")
         assert result == mock_txn
 
     def test_start_transaction_when_analytics_disabled(self, reset_analytics):
@@ -342,16 +354,16 @@ class TestAnalyticsStartTransaction:
 
         assert isinstance(result, NopAnalytics)
 
-    @patch("sentry_sdk.start_transaction")
-    def test_start_transaction_with_various_kwargs(self, mock_start_transaction, reset_analytics):
+    @patch("sentry_sdk.start_span")
+    def test_start_transaction_with_various_kwargs(self, mock_start_span, reset_analytics):
         """Test that kwargs are passed through to Sentry."""
         import starbash.analytics
 
         starbash.analytics.analytics_allowed = True
 
-        analytics_start_transaction(name="http.request", op="http", sampled=True)
+        analytics_start_transaction(name="http.request", op="http")
 
-        mock_start_transaction.assert_called_once_with(name="http.request", op="http", sampled=True)
+        mock_start_span.assert_called_once_with(name="http.request")
 
 
 class TestAnalyticsIntegration:
@@ -359,7 +371,6 @@ class TestAnalyticsIntegration:
 
     @patch("sentry_sdk.init")
     @patch("sentry_sdk.set_user")
-    @patch("sentry_sdk.start_transaction")
     @patch("sentry_sdk.start_span")
     @patch("sentry_sdk.capture_exception", return_value="test-id")
     @patch("sentry_sdk.flush")
@@ -368,7 +379,6 @@ class TestAnalyticsIntegration:
         mock_flush,
         mock_capture,
         mock_start_span,
-        mock_start_transaction,
         mock_set_user,
         mock_init,
         reset_analytics,
@@ -380,8 +390,6 @@ class TestAnalyticsIntegration:
             if key.startswith("VSCODE_"):
                 monkeypatch.delenv(key, raising=False)
 
-        mock_txn = MagicMock()
-        mock_start_transaction.return_value = mock_txn
         mock_span = MagicMock()
         mock_start_span.return_value = mock_span
 
@@ -390,15 +398,16 @@ class TestAnalyticsIntegration:
         mock_init.assert_called_once()
         mock_set_user.assert_called_once()
 
-        # Start a transaction
+        # Start a transaction (start_span with no active span is the transaction
+        # in sentry-sdk 3.0; the old start_transaction() is gone).
         with analytics_start_transaction(name="test"):
             # Verify transaction was started
-            mock_start_transaction.assert_called_once_with(name="test")
+            mock_start_span.assert_called_once_with(name="test")
 
             # Start a span within the transaction
-            with analytics_start_span(op="test.op"):
+            with analytics_start_span(name="test.op"):
                 # Verify span was started
-                mock_start_span.assert_called_once_with(op="test.op")
+                mock_start_span.assert_any_call(name="test.op")
 
         # Report an exception
         exc = ValueError("test")

@@ -41,7 +41,11 @@ numpy = ">=2.2.6"
 pyqt6 = "^6.10.1"
 # The desktop GUI (`sb gui`) binding. A normal dependency: the GUI is a first-class
 # way to drive Starbash. "Optional" only means users may keep using the CLI instead.
-pyside6 = "^6.11.2"
+# Pinned below 6.12.1: that wheel ships no `.pyi` type stubs (a packaging regression -
+# 6.12.0 still shipped them), so basedpyright would lose the whole Qt surface, and it
+# also dropped `PySide6.__version__`, which pytest-qt still reads (tests/conftest.py
+# shims it, but the stub loss makes 6.12.1 a broken wheel for this project).
+pyside6 = ">=6.11.2,<6.12.1"
 graxpert = {version = "^3.2.0a3", extras = ["cpuonly"]}
 
 [tool.poetry.group.dev.dependencies]

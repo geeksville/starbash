@@ -26,7 +26,7 @@ def analytics(
     with Starbash("analytics.change") as sb:
         from starbash import console
 
-        sb.analytics.set_data("analytics.enabled", enable)
+        sb.analytics.set_attribute("analytics.enabled", enable)
         sb.user_repo.set("analytics.enabled", enable)
         sb.user_repo.write_config()
         status = "enabled" if enable else "disabled"
@@ -114,7 +114,7 @@ def _ask_user_config(sb: Starbash) -> None:
         default=sb.user_repo.get("user.name", ""),
         show_default=False,
     )
-    sb.analytics.set_data("analytics.use_name", user_name != "")
+    sb.analytics.set_attribute("analytics.use_name", user_name != "")
     if user_name:
         sb.user_repo.set("user.name", user_name)
         console.print(f"✅ Name set to: {user_name}")
@@ -127,7 +127,7 @@ def _ask_user_config(sb: Starbash) -> None:
         default=sb.user_repo.get("user.email", ""),
         show_default=False,
     )
-    sb.analytics.set_data("analytics.use_email", user_email != "")
+    sb.analytics.set_attribute("analytics.use_email", user_email != "")
     if user_email:
         sb.user_repo.set("user.email", user_email)
         console.print(f"✅ Email set to: {user_email}")
@@ -140,7 +140,7 @@ def _ask_user_config(sb: Starbash) -> None:
         "(This helps us follow up if we need more information about issues.)",
         default=sb.user_repo.get("analytics.include_user", DEFAULT_ANALYTICS_INCLUDE_USER),
     )
-    sb.analytics.set_data("analytics.use_email_report", include_in_reports)
+    sb.analytics.set_attribute("analytics.use_email_report", include_in_reports)
     sb.user_repo.set("analytics.include_user", include_in_reports)
     if include_in_reports:
         console.print("✅ Email will be included with crash reports")
