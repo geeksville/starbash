@@ -53,6 +53,7 @@ def _run_sho(
     red_strength: float = 1.0,
     red_suppression: float = 0.0,
     green_suppression: float = 0.0,
+    saturation: float = 1.0,
     ha_in_red: float = 0.25,
     sii_green_blend: float = 0.35,
 ) -> np.ndarray:
@@ -71,6 +72,7 @@ def _run_sho(
         "blue_strength",
         "red_suppression",
         "green_suppression",
+        "saturation",
         "signal_reference",
     } <= defaults.keys()
     inputs: dict[str, FileInfo] = {}
@@ -97,6 +99,7 @@ def _run_sho(
             blue_strength=blue_strength,
             red_suppression=red_suppression,
             green_suppression=green_suppression,
+            saturation=saturation,
             signal_reference=0.1,
         ),
     }
@@ -249,6 +252,41 @@ def test_sho_red_strength_boosts_red_only_and_preserves_sky_and_white(
     np.testing.assert_allclose(boosted[:, -1, -1], [1.0, 1.0, 1.0], atol=1e-6)
 
 
+@pytest.mark.parametrize("has_sii", [True, False], ids=["real-sii", "synthetic-green"])
+def test_sho_saturation_tones_down_chroma_while_preserving_sky_and_white(
+    tmp_path: Path, has_sii: bool
+) -> None:
+    """saturation < 1 softens color intensity while leaving sky, white stars, and R/B ordering intact."""
+    full = _run_sho(
+        tmp_path / "full",
+        1.05,
+        1.1,
+        has_sii=has_sii,
+        red_strength=1.15,
+        red_suppression=0.5,
+        green_suppression=0.95,
+        saturation=1.0,
+    )
+    soft = _run_sho(
+        tmp_path / "soft",
+        1.05,
+        1.1,
+        has_sii=has_sii,
+        red_strength=1.15,
+        red_suppression=0.5,
+        green_suppression=0.95,
+        saturation=0.75,
+    )
+    # Sky and white star core stay unchanged.
+    np.testing.assert_allclose(soft[:, 2, 2], [0.0, 0.0, 0.0], atol=1e-6)
+    np.testing.assert_allclose(soft[:, -1, -1], [1.0, 1.0, 1.0], atol=1e-6)
+    # Channel spread (chroma = max - min) is strictly smaller in both colored patches.
+    full_chroma = float(full[:, 26, 22].max() - full[:, 26, 22].min())
+    soft_chroma = float(soft[:, 26, 22].max() - soft[:, 26, 22].min())
+    assert soft_chroma == pytest.approx(0.75 * full_chroma, abs=1e-4)
+    assert soft[2, 26, 22] > soft[1, 26, 22] > soft[0, 26, 22]
+
+
 def _run_sho_with_low_sky(
     tmp_path: Path,
     *,
@@ -290,11 +328,12 @@ def _run_sho_with_low_sky(
             oiii_weight=0.6,
             ha_in_red=0.25,
             sii_green_blend=0.35,
-            red_strength=1.5,
-            green_strength=1.3,
+            red_strength=1.15,
+            green_strength=1.05,
             blue_strength=4.0,
             red_suppression=red_suppression,
             green_suppression=1.0,
+            saturation=1.0,
             signal_reference=0.1,
         ),
     }
