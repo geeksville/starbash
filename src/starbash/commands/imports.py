@@ -18,12 +18,7 @@ from rich.table import Table
 from starbash import console
 from starbash.aliases import normalize_target_name
 from starbash.app import Starbash
-from starbash.commands import (
-    TABLE_COLUMN_STYLE,
-    TABLE_HEADER_STYLE,
-    TABLE_VALUE_STYLE,
-    cli_command,
-)
+from starbash.commands import TABLE_COLUMN_STYLE, TABLE_HEADER_STYLE, TABLE_VALUE_STYLE
 from starbash.commands.process import ProcessingView
 from starbash.exception import UserHandledError
 from starbash.processed_target import ProcessedTarget
@@ -92,7 +87,6 @@ def _resolve_import_arg(sb: Starbash, what: str) -> Path:
 
 
 @app.callback(invoke_without_command=True)
-@cli_command
 def import_callback(
     path: Annotated[
         str | None,
@@ -120,12 +114,13 @@ def import_callback(
     if list_imports:
         _list_imports()
         return
-    if not path:
-        raise UserHandledError(
-            "sb import needs a folder or a label, or --list (see 'sb import --help')."
-        )
 
     with Starbash("import") as sb:
+        if not path:
+            raise UserHandledError(
+                "sb import needs a folder or a label, or --list (see 'sb import --help')."
+            )
+
         target = _resolve_import_arg(sb, path)
         _register_import_dir(sb, target)
 
