@@ -50,10 +50,11 @@ def _run_sho(
     blue_strength: float = 1.0,
     *,
     has_sii: bool,
+    red_strength: float = 1.0,
     red_suppression: float = 0.0,
     green_suppression: float = 0.0,
     ha_in_red: float = 0.25,
-    sii_green_blend: float = 0.2,
+    sii_green_blend: float = 0.35,
 ) -> np.ndarray:
     tmp_path.mkdir(parents=True)
     with RECIPE.open("rb") as recipe:
@@ -65,6 +66,7 @@ def _run_sho(
         "oiii_weight",
         "ha_in_red",
         "sii_green_blend",
+        "red_strength",
         "green_strength",
         "blue_strength",
         "red_suppression",
@@ -90,6 +92,7 @@ def _run_sho(
             oiii_weight=0.6,
             ha_in_red=ha_in_red,
             sii_green_blend=sii_green_blend,
+            red_strength=red_strength,
             green_strength=green_strength,
             blue_strength=blue_strength,
             red_suppression=red_suppression,
@@ -232,6 +235,20 @@ def test_green_suppression_caps_excess_green_without_altering_red_or_blue(
     np.testing.assert_allclose(suppressed[:, -1, -1], [1.0, 1.0, 1.0], atol=1e-6)
 
 
+@pytest.mark.parametrize("has_sii", [True, False], ids=["real-sii", "synthetic-green"])
+def test_sho_red_strength_boosts_red_only_and_preserves_sky_and_white(
+    tmp_path: Path, has_sii: bool
+) -> None:
+    """red_strength lifts above-sky red without touching G/B, sky, or white stars."""
+    neutral = _run_sho(tmp_path / "neutral", 1.0, 1.0, has_sii=has_sii, red_strength=1.0)
+    boosted = _run_sho(tmp_path / "boosted", 1.0, 1.0, has_sii=has_sii, red_strength=1.6)
+    np.testing.assert_allclose(boosted[1:], neutral[1:], atol=1e-6)
+    assert boosted[0, 6, 6] > neutral[0, 6, 6]
+    assert boosted[0, 19, 19] > neutral[0, 19, 19]
+    np.testing.assert_allclose(boosted[0, 2, 2], neutral[0, 2, 2], atol=1e-6)
+    np.testing.assert_allclose(boosted[:, -1, -1], [1.0, 1.0, 1.0], atol=1e-6)
+
+
 def _run_sho_with_low_sky(
     tmp_path: Path,
     *,
@@ -272,8 +289,9 @@ def _run_sho_with_low_sky(
             ha_weight=0.4,
             oiii_weight=0.6,
             ha_in_red=0.25,
-            sii_green_blend=0.2,
-            green_strength=1.0,
+            sii_green_blend=0.35,
+            red_strength=1.5,
+            green_strength=1.3,
             blue_strength=4.0,
             red_suppression=red_suppression,
             green_suppression=1.0,
