@@ -12,7 +12,7 @@ from RestrictedPython.compile import compile_restricted
 from RestrictedPython.Guards import guarded_unpack_sequence, safe_builtins
 from RestrictedPython.PrintCollector import PrintCollector as _PrintCollector
 
-from starbash.fits import resolve_fits_variant, signal_scale, sky_floor
+from starbash.fits import resolve_fits_variant, signal_scale, sky_floor, starmask_compression
 
 logger = logging.getLogger(__name__)
 
@@ -266,6 +266,7 @@ def make_safe_globals(extra_globals: dict = {}) -> dict:
         # See starbash.fits.sky_floor and starbash.fits.signal_scale.
         "sky_floor": sky_floor,
         "signal_scale": signal_scale,
+        "starmask_compression": starmask_compression,
         # Resolve the on-disk spelling of a FITS path (.fit vs .fits); recipes
         # whose tools write one or the other per the user's Siril config use it
         # to avoid stale-shadowed intermediates (doc/plans/duo-palette-orange.md).

@@ -1312,6 +1312,7 @@ class TestMergeStarsRecipe:
         params = {p["name"]: p for s in doc["stages"] for p in s.get("parameters", [])}
         assert "merge_star_stretch" not in params
         assert params["stretch"]["default"] == 1000.0
+        assert params["star_amount"]["default"] == 0.85
 
     def test_stage_uses_siril_after_veralux(self):
         doc = self._load_recipe()
@@ -1335,7 +1336,8 @@ class TestMergeStarsRecipe:
         # asinh preserves background; autostretch would lift it.
         assert "asinh -human {parameters.stretch}" in script
         assert "merge_star_amount" not in script
-        assert "1 - (1 - $starless$) * (1 - $stars$)" in script
+        assert "starmask_compression(" in script
+        assert "1 - (1 - $starless$) * (1 - min($stars$ * {parameters.star_amount}, 1))" in script
 
     def test_output_named_merged(self):
         doc = self._load_recipe()

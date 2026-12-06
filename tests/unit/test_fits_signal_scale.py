@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from astropy.io import fits
 
-from starbash.fits import signal_scale, sky_floor
+from starbash.fits import signal_scale, sky_floor, starmask_compression
 
 
 def _write(path: Path, data: np.ndarray) -> None:
@@ -90,3 +90,41 @@ def test_signal_scale_rejects_constant_images(tmp_path: Path) -> None:
     _write(source, np.full((8, 8), 0.5, dtype=np.float32))
     with pytest.raises(ValueError, match="no above-sky signal"):
         signal_scale(source)
+
+
+def test_starmask_compression_is_identity_for_linear_starmask(tmp_path: Path) -> None:
+    """HOO/broadband starmasks whose p99.9 <= target get k == 1.0 (unchanged)."""
+    source = tmp_path / "starmask_hoo.fits"
+    mask = np.zeros((3, 64, 64), dtype=np.float32)
+    mask[:, 10, 10] = 1.0  # one bright star core
+    mask[:, 20:22, 20:22] = 0.001  # faint linear star halo (p99.9 <= 0.0025)
+    _write(source, mask)
+    assert starmask_compression(source) == pytest.approx(1.0)
+
+
+def test_starmask_compression_maps_bright_sho_halos_to_target(tmp_path: Path) -> None:
+    """A bright P99-scaled SHO starmask gets k > 1 mapping its p99.9 to target."""
+    source = tmp_path / "starmask_sho.fits"
+    mask = np.zeros((3, 100, 100), dtype=np.float32)
+    # 0.2% of pixels (20 pixels) carry bright bloated halos at 0.5, plus a saturated core.
+    mask[:, 10:14, 10:15] = 0.5
+    mask[:, 12, 12] = 1.0
+    _write(source, mask)
+    target = 0.0025
+    k = starmask_compression(source, target=target)
+    assert k > 100.0
+    # Applying x / (x + k * (1 - x)) maps 0.5 -> target and keeps 0 -> 0, 1 -> 1.
+    assert 0.5 / (0.5 + k * (1.0 - 0.5)) == pytest.approx(target, rel=1e-4)
+    assert 1.0 / (1.0 + k * 0.0) == pytest.approx(1.0)
+
+
+def test_starmask_compression_rejects_invalid_fits(tmp_path: Path) -> None:
+    int_path = tmp_path / "int.fits"
+    fits.PrimaryHDU(np.zeros((8, 8), dtype=np.int32)).writeto(int_path)
+    with pytest.raises(ValueError, match="floating-point"):
+        starmask_compression(int_path)
+
+    nan_path = tmp_path / "nan.fits"
+    _write(nan_path, np.array([[0.0, np.nan]], dtype=np.float32))
+    with pytest.raises(ValueError, match="non-finite"):
+        starmask_compression(nan_path)

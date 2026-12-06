@@ -14,6 +14,7 @@ __all__ = [
     "resolve_fits_variant",
     "signal_scale",
     "sky_floor",
+    "starmask_compression",
 ]
 
 #: Siril appends its *saved* extension (``.fit`` or ``.fits``, per the user's
@@ -212,3 +213,32 @@ def signal_scale(file_path: str | Path, q: float = 99) -> float:
     if span <= 0:
         raise ValueError(f"Palette channel has no above-sky signal: {file_path}")
     return 1.0 / span
+
+
+def starmask_compression(file_path: str | Path, target: float = 0.0025, q: float = 99.9) -> float:
+    """Return a highlight-preserving rational compression factor ``k >= 1`` for a starmask.
+
+    ``palette_sho`` scales each channel by ``signal_scale * signal_reference`` (often
+    100x-500x) before StarNet extracts the star mask, so an SHO starmask arrives at
+    ``merge_stars`` with star halos 100x+ brighter than an HOO or broadband starmask
+    (``p99.9 ~ 0.60`` vs ``~0.002``). Stretching that directly with ``asinh 1000``
+    bloats the stars into bright discs.
+
+    Applying ``x / (x + k * (1 - x))`` in Siril PixelMath before ``asinh``:
+    - keeps sky at 0 and saturated star cores at 1 (crisp pinpoint peaks),
+    - maps the starmask's ``q``-th luminance percentile down to ``target`` whenever
+      it exceeds ``target``, putting SHO, HOO, and broadband starmasks on one
+      consistent linear scale, and
+    - returns ``1.0`` (exact identity) when ``Pq <= target``.
+
+    Raises:
+        ValueError: If the image is not a finite float FITS.
+    """
+    data = _load_float_fits_data(file_path)
+    luma = np.clip(data.mean(axis=0) if data.ndim == 3 else data, 0.0, 1.0)
+    percentile = float(np.percentile(luma, q))
+    if percentile <= target:
+        return 1.0
+    # Clamp below 1 so saturated frames stay finite while still strongly compressing halos.
+    clamped = min(percentile, 0.999)
+    return (clamped * (1.0 - target)) / (target * (1.0 - clamped))
