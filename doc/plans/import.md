@@ -345,7 +345,7 @@ sb import --list
 | `src/starbash/importing.py` | **new** — pure helpers: `detect_channels(files)` (header/filename heuristics, D3), `canonicalize(dir, channels)` (rename in place, D2, idempotent), `default_metadata`/`seed_rows` (D4), `synthetic_sessions(files)` (D5). No `Processing` import (unit-testable in isolation). |
 | `src/starbash/processing.py` | `run_import(dir, *, force=False)`; `import_dir` + `_import_seed` on `Processing`; `_get_output_by_repo` honours `import_dir` for `kind == "processed"` (D1); `_import_process_key` (process-dir collision, §10); seed injection in `_build_target_tasks` (D4/§5.4); `_remove_missing_tool_tasks` tolerates the tool-less seed stage. |
 | `src/starbash/processed_target.py` | `set_import_info` / `import_info` for the `[import]` block (D6). Constructor untouched. |
-| `src/starbash/commands/imports.py` | **new** — the single `sb import` command (import/reprocess + `--list`), registry read/write via `sb.user_repo`. |
+| `src/starbash/commands/imports.py` | **new** — the single `sb import` command (import/reprocess + `--list`, wrapped in the shared `cli_command` error handler so a user-facing error prints and exits 1), registry read/write via `sb.user_repo`. |
 | `src/starbash/main.py` | register the new group (`name="import"`). |
 | `doc/toml/guide.md` | short "Importing pre-stacked data" section (the command, the folder layout, the heuristics). |
 

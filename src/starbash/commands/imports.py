@@ -18,7 +18,12 @@ from rich.table import Table
 from starbash import console
 from starbash.aliases import normalize_target_name
 from starbash.app import Starbash
-from starbash.commands import TABLE_COLUMN_STYLE, TABLE_HEADER_STYLE, TABLE_VALUE_STYLE
+from starbash.commands import (
+    TABLE_COLUMN_STYLE,
+    TABLE_HEADER_STYLE,
+    TABLE_VALUE_STYLE,
+    cli_command,
+)
 from starbash.commands.process import ProcessingView
 from starbash.exception import UserHandledError
 from starbash.processed_target import ProcessedTarget
@@ -87,6 +92,7 @@ def _resolve_import_arg(sb: Starbash, what: str) -> Path:
 
 
 @app.callback(invoke_without_command=True)
+@cli_command
 def import_callback(
     path: Annotated[
         str | None,

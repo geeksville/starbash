@@ -262,6 +262,13 @@ class TestRegistryAndResolve:
 
 
 class TestImportCommandCli:
+    def test_import_without_args_is_a_clean_error(self):
+        runner = CliRunner(env={"NO_COLOR": "1", "TERM": "dumb"})
+        result = runner.invoke(app, ["import"])
+        assert result.exit_code == 1
+        assert "needs a folder or a label" in result.output
+        assert "Traceback" not in result.output
+
     def test_import_list_shows_registered_folders(
         self, setup_test_environment, mock_analytics, import_folder
     ):
