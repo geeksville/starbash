@@ -16,21 +16,28 @@ RECIPE = Path(__file__).resolve().parents[2] / "starbash-recipes" / "palette" / 
 
 
 def _channel(base: float, *, channel: str) -> np.ndarray:
-    """Sky, shared/isolated emission regions and a white star."""
+    """Sky, shared/isolated emission regions and a white star.
+
+    Patch layout (32x32):
+    - [4:12, 4:12]   shared faint nebula (Ha + Sii + OIII)
+    - [15:23, 15:23] shared brighter nebula (Ha + Sii + OIII)
+    - [24:29, 4:9]   Ha-only patch
+    - [24:29, 12:17] Sii-only patch
+    - [24:29, 20:25] OIII-only patch
+    - [2:5, 27:31]   star halo (sets P99 above nebula patches)
+    - [-1, -1]       white star core (clamps at 1.0 in every channel)
+    """
     pixels = np.full((32, 32), base, dtype=np.float32)
     pixels[4:12, 4:12] = base + 0.04
     pixels[15:23, 15:23] = base + 0.12
     if channel == "Ha":
         pixels[24:29, 4:9] = base + 0.10  # Ha-only
-        pixels[24:29, 12:17] = base + 0.10  # Ha + real Sii
-        pixels[24:29, 20:25] = base + 0.10  # Ha + OIII
     elif channel == "Sii":
-        pixels[24:29, 12:17] = base + 0.10
+        pixels[24:29, 12:17] = base + 0.10  # Sii-only
     elif channel == "OIII":
-        pixels[24:29, 20:25] = base + 0.10
+        pixels[24:29, 20:25] = base + 0.10  # OIII-only
     pixels[0, 0] = 0.0
     pixels[-1, -1] = 10.0  # a white star: bright enough to clamp at 1 in the palette
-    # (keep max <= ~10: Siril's median() collapses to 0 above a ~20 outlier)
     # A star halo above every nebula patch: the palette's P99 reference must
     # land above the features under test, or they would clip at 1.
     pixels[2:5, 27:31] = base + 0.5
@@ -39,11 +46,14 @@ def _channel(base: float, *, channel: str) -> np.ndarray:
 
 def _run_sho(
     tmp_path: Path,
-    green_strength: float,
-    blue_strength: float,
+    green_strength: float = 1.0,
+    blue_strength: float = 1.0,
     *,
     has_sii: bool,
     red_suppression: float = 0.0,
+    green_suppression: float = 0.0,
+    ha_in_red: float = 0.25,
+    sii_green_blend: float = 0.2,
 ) -> np.ndarray:
     tmp_path.mkdir(parents=True)
     with RECIPE.open("rb") as recipe:
@@ -51,9 +61,14 @@ def _run_sho(
     defaults = {p["name"]: p["default"] for p in stage["parameters"]}
     # Defaults are recipe/user choices; each test explicitly sets its controls.
     assert {
+        "ha_weight",
+        "oiii_weight",
+        "ha_in_red",
+        "sii_green_blend",
         "green_strength",
         "blue_strength",
         "red_suppression",
+        "green_suppression",
         "signal_reference",
     } <= defaults.keys()
     inputs: dict[str, FileInfo] = {}
@@ -73,9 +88,12 @@ def _run_sho(
         "parameters": SimpleNamespace(
             ha_weight=0.4,
             oiii_weight=0.6,
+            ha_in_red=ha_in_red,
+            sii_green_blend=sii_green_blend,
             green_strength=green_strength,
             blue_strength=blue_strength,
             red_suppression=red_suppression,
+            green_suppression=green_suppression,
             signal_reference=0.1,
         ),
     }
@@ -118,68 +136,100 @@ def test_sho_blue_strength_does_not_change_green(tmp_path: Path, has_sii: bool) 
 
 
 @pytest.mark.parametrize("has_sii", [True, False], ids=["real-sii", "synthetic-green"])
-def test_red_suppression_reduces_violet_without_dimming_ha_only_nebula(
+def test_red_suppression_reduces_violet_without_dimming_red_only_nebula(
     tmp_path: Path, has_sii: bool
 ) -> None:
-    """Exercise the actual Siril recipe with the user's strong blue setting."""
-    neutral = _run_sho(tmp_path / "neutral", 2.0, 8.0, has_sii=has_sii)
-    softened = _run_sho(tmp_path / "softened", 2.0, 8.0, has_sii=has_sii, red_suppression=0.5)
-    strongest = _run_sho(tmp_path / "strongest", 2.0, 8.0, has_sii=has_sii, red_suppression=1.0)
+    """OIII-gated red suppression cools OIII cores without dimming Sii/Ha-only shells."""
+    neutral = _run_sho(tmp_path / "neutral", 1.0, 2.0, has_sii=has_sii)
+    softened = _run_sho(tmp_path / "softened", 1.0, 2.0, has_sii=has_sii, red_suppression=0.5)
+    strongest = _run_sho(tmp_path / "strongest", 1.0, 2.0, has_sii=has_sii, red_suppression=1.0)
 
-    # Do not touch Sii or OIII (including their own boosts).
+    # Red suppression must not touch green or blue (with green_suppression=0).
     np.testing.assert_array_equal(softened[1:], neutral[1:])
     np.testing.assert_array_equal(strongest[1:], neutral[1:])
-    # Blue-rich nebulosity shifts toward blue, progressively with strength.
+    # Shared nebula (with OIII) drops its red progressively with strength.
     assert neutral[0, 6, 6] > softened[0, 6, 6] > strongest[0, 6, 6] >= 0
     assert neutral[0, 19, 19] > softened[0, 19, 19] > strongest[0, 19, 19]
-    # Inspect Siril's saved mask: use the stronger independent signal rather
-    # than adding green + blue and over-suppressing Ha where both overlap.
-    # Siril's median(Image) differs slightly from numpy's median(FITS), hence
-    # compare the mask with a tolerance rather than the complete red equation.
-    # Siril appends its saved extension (.fit/.fits) to extension-less save
-    # names, so resolve whichever spelling it actually wrote.
+    # Inspect Siril's saved companion mask: always equals boosted OIII so red
+    # suppression never dims Sii+Ha golden shells.
     companion_path = resolve_fits_variant(tmp_path / "softened" / "SHO_Companion.fit")
     companion_data = fits.getdata(companion_path)
     assert companion_data is not None
     companion = np.asarray(companion_data)
-    blue_signal = max(float(neutral[2, 6, 6]) - float(np.median(neutral[2])), 0.0)
-    green_signal = (
-        max(float(neutral[1, 6, 6]) - float(np.median(neutral[1])), 0.0) if has_sii else 0.0
-    )
-    assert float(companion[6, 6]) == pytest.approx(max(green_signal, blue_signal), abs=0.002)
-    if has_sii:
-        # The stronger signal wins (not their sum); the 0.002 slack tracks the
-        # fixture's value scale, which the palette's P99 normalization shrinks.
-        assert float(companion[6, 6]) < green_signal + blue_signal - 0.002
-    # The sky pedestal and a red-only nebula retain their original red values.
+    np.testing.assert_allclose(companion, neutral[2], atol=1e-6)
+    # Sky, Ha-only patch (26, 6), and Sii-only patch (26, 14) have zero OIII so
+    # their red channel stays untouched.
     np.testing.assert_allclose(softened[0, 2, 2], neutral[0, 2, 2], atol=1e-6)
-    np.testing.assert_allclose(softened[0, 26, 6], neutral[0, 26, 6], atol=1e-6)
     np.testing.assert_allclose(strongest[0, 26, 6], neutral[0, 26, 6], atol=1e-6)
-    if has_sii:
-        # Green-only Sii emission now gates red, without any OIII signal.
-        assert neutral[0, 26, 14] > softened[0, 26, 14] > strongest[0, 26, 14]
-        assert neutral[0, 26, 22] > softened[0, 26, 22] > strongest[0, 26, 22]
-    else:
-        # Synthetic green contains Ha; it must not suppress Ha in a green-only
-        # region when OIII contributes nothing above its median.
-        np.testing.assert_allclose(softened[0, 26, 14], neutral[0, 26, 14], atol=1e-6)
-        assert neutral[0, 26, 22] > softened[0, 26, 22] > strongest[0, 26, 22]
-    # White cores must not turn blue or dark, even at maximum suppression.
+    np.testing.assert_allclose(strongest[0, 26, 14], neutral[0, 26, 14], atol=1e-6)
+    # White star cores must not turn blue or dark, even at maximum suppression.
     np.testing.assert_allclose(strongest[:, -1, -1], neutral[:, -1, -1], atol=1e-6)
     assert np.isfinite(strongest).all()
     assert 0 <= strongest.min() <= strongest.max() <= 1
 
 
-def test_real_sii_green_strength_controls_red_suppression(tmp_path: Path) -> None:
-    """Only the genuinely independent Sii channel can extend the OIII red mask."""
-    weak_green = _run_sho(tmp_path / "weak-green", 1.0, 8.0, has_sii=True, red_suppression=0.5)
-    strong_green = _run_sho(tmp_path / "strong-green", 2.0, 8.0, has_sii=True, red_suppression=0.5)
-    # Boosting green increases red suppression in the Sii-only area.
-    assert strong_green[1, 26, 14] > weak_green[1, 26, 14]
-    assert strong_green[0, 26, 14] < weak_green[0, 26, 14]
-    # It cannot change suppression in the OIII-only or Ha-only areas.
-    np.testing.assert_allclose(strong_green[0, 26, 22], weak_green[0, 26, 22], atol=1e-6)
-    np.testing.assert_allclose(strong_green[0, 26, 6], weak_green[0, 26, 6], atol=1e-6)
+def test_real_sii_maps_sii_to_golden_red_and_oiii_to_sky_blue(tmp_path: Path) -> None:
+    """Hubble SHO with real Sii puts Sii-dominant shells in golden-orange, not neon green."""
+    sho = _run_sho(
+        tmp_path / "sho",
+        green_strength=1.0,
+        blue_strength=1.0,
+        has_sii=True,
+        red_suppression=0.5,
+        green_suppression=1.0,
+    )
+    # Sii-only shell (26, 14): R > G > B (warm golden-orange, never green-dominant).
+    r_sii, g_sii, b_sii = sho[:, 26, 14]
+    assert r_sii > g_sii > b_sii
+    assert b_sii == pytest.approx(0.0, abs=1e-6)
+
+    # OIII-only core (26, 22): B > G > R (sky-blue, never purple).
+    r_oiii, g_oiii, b_oiii = sho[:, 26, 22]
+    assert b_oiii > g_oiii > r_oiii
+    assert r_oiii == pytest.approx(0.0, abs=1e-6)
+
+    # Ha-only patch (26, 6): green suppression prevents a neon-green cast (G <= (R+B)/2).
+    r_ha, g_ha, b_ha = sho[:, 26, 6]
+    assert g_ha <= 0.5 * (r_ha + b_ha) + 1e-6
+    assert r_ha > 0
+
+    # White star core stays pure white (1, 1, 1) and sky stays (0, 0, 0).
+    np.testing.assert_allclose(sho[:, -1, -1], [1.0, 1.0, 1.0], atol=1e-6)
+    np.testing.assert_allclose(sho[:, 2, 2], [0.0, 0.0, 0.0], atol=1e-6)
+
+
+@pytest.mark.parametrize("has_sii", [True, False], ids=["real-sii", "synthetic-green"])
+def test_green_suppression_caps_excess_green_without_altering_red_or_blue(
+    tmp_path: Path, has_sii: bool
+) -> None:
+    """Average-neutral green suppression touches only G and leaves R, B, sky and stars intact."""
+    unsuppressed = _run_sho(
+        tmp_path / "unsup",
+        green_strength=1.5,
+        blue_strength=1.0,
+        has_sii=has_sii,
+        red_suppression=0.5,
+        green_suppression=0.0,
+    )
+    suppressed = _run_sho(
+        tmp_path / "sup",
+        green_strength=1.5,
+        blue_strength=1.0,
+        has_sii=has_sii,
+        red_suppression=0.5,
+        green_suppression=1.0,
+    )
+    # R and B must be bit-for-bit identical.
+    np.testing.assert_allclose(suppressed[0], unsuppressed[0], atol=1e-6)
+    np.testing.assert_allclose(suppressed[2], unsuppressed[2], atol=1e-6)
+    # Nowhere in the frame may G exceed (R + B) / 2 at full suppression.
+    avg_rb = 0.5 * (suppressed[0] + suppressed[2])
+    assert float((suppressed[1] - avg_rb).max()) <= 1e-6
+    # Where green originally exceeded (R+B)/2 (the Ha-only patch), G was reduced.
+    assert suppressed[1, 26, 6] < unsuppressed[1, 26, 6]
+    # Sky and white star core stay identical.
+    np.testing.assert_allclose(suppressed[:, 2, 2], unsuppressed[:, 2, 2], atol=1e-6)
+    np.testing.assert_allclose(suppressed[:, -1, -1], [1.0, 1.0, 1.0], atol=1e-6)
 
 
 def _run_sho_with_low_sky(
@@ -191,20 +241,20 @@ def _run_sho_with_low_sky(
     oiii_patch: float = 0.30,
     base: float = 0.01,
 ) -> np.ndarray:
-    """Like _run_sho, but on sky-like bases so Ha's excess over its median is
-    the dominant term (the regime the actual palette operates in after rescale)."""
+    """Like _run_sho, but on sky-like bases so signal excess over sky floor is
+    the dominant term (the regime the actual palette operates in)."""
     tmp_path.mkdir(parents=True)
     with RECIPE.open("rb") as recipe:
         stage = tomllib.load(recipe)["stages"][0]
     inputs: dict[str, FileInfo] = {}
-    for name, above in (("ha", ha_patch), ("oiii", oiii_patch), ("sii", oiii_patch)):
+    for name, above in (("ha", ha_patch), ("oiii", oiii_patch), ("sii", ha_patch)):
         if name == "sii" and not has_sii:
             inputs[name] = FileInfo(image_rows=[])
             continue
         pixels = np.full((32, 32), base, dtype=np.float32)
-        pixels[4:12, 4:12] = base + above  # shared bright Ha + OIII patch
-        if name == "ha":
-            pixels[24:29, 4:9] = base + ha_patch  # Ha-only patch, companion is zero
+        pixels[4:12, 4:12] = base + above  # shared bright patch
+        if name in ("ha", "sii"):
+            pixels[24:29, 4:9] = base + ha_patch  # red-only patch, OIII is zero
         pixels[0, 0] = 0.0
         pixels[-1, -1] = 10.0  # white star: clamps to 1 under the normalization
         # Star halo above the test patch, so the P99 reference does not clip it.
@@ -221,9 +271,12 @@ def _run_sho_with_low_sky(
         "parameters": SimpleNamespace(
             ha_weight=0.4,
             oiii_weight=0.6,
-            green_strength=2.0,
-            blue_strength=8.0,
+            ha_in_red=0.25,
+            sii_green_blend=0.2,
+            green_strength=1.0,
+            blue_strength=4.0,
             red_suppression=red_suppression,
+            green_suppression=1.0,
             signal_reference=0.1,
         ),
     }

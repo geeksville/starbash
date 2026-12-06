@@ -13,6 +13,7 @@ __all__ = [
     "resolve_declared_outputs",
     "resolve_fits_variant",
     "signal_scale",
+    "sky_floor",
 ]
 
 #: Siril appends its *saved* extension (``.fit`` or ``.fits``, per the user's
@@ -131,20 +132,8 @@ def read_dimensions(file_path: str | Path) -> tuple[int, int]:
     return width, height
 
 
-def signal_scale(file_path: str | Path, q: float = 99) -> float:
-    """Return ``1 / (Pq - median)`` for a palette channel, its bright reference.
-
-    The SHO/HOO palettes rescale each channel by this inverse span so that a
-    duo-stack OIII/Sii channel's nebulosity is not crushed by a star-pinned
-    global max: ``(x - median) * scale`` maps the channel's own Pq onto 1 while
-    leaving the sky (at/below the median) at zero.  ``q`` is the percentile of
-    the reference (default 99), which lands above the nebula but below the few
-    saturated star cores (see doc/plans/duo-palette-orange.md).
-
-    Raises:
-        ValueError: If the image is not a finite float FITS, or has no signal
-            above its median (everything within [median, median]).
-    """
+def _load_float_fits_data(file_path: str | Path) -> np.ndarray:
+    """Load and validate a finite floating-point primary FITS image."""
     with fits.open(str(file_path), memmap=True) as hdul:
         primary: Any = hdul[0]
         data = primary.data
@@ -152,9 +141,74 @@ def signal_scale(file_path: str | Path, q: float = 99) -> float:
             raise ValueError(f"Palette channel must be a floating-point FITS image: {file_path}")
         if not np.isfinite(data).all():
             raise ValueError(f"Palette channel contains non-finite pixels: {file_path}")
-        median = float(np.median(data))
-        reference = float(np.percentile(data, q))
-    span = reference - median
+        return np.asarray(data)
+
+
+def _estimate_sky_floor(data: np.ndarray, grid: int = 16, q: float = 5.0) -> float:
+    """Estimate the dark sky/dust floor of a 2D channel without clipping extended nebula.
+
+    Computes the median of each tile in an interior ``grid x grid`` grid and returns
+    the ``q``-th percentile of those tile medians, capped at the global median.
+
+    Why tile medians instead of the global median:
+    - On wide-field targets (mostly empty sky), most tiles are sky so the tile
+      percentile agrees with the global median.
+    - On zoomed-in, nebula-filled targets (e.g. close-ups where Ha covers >50% of
+      the frame), the global median lands inside the nebula and subtracting it
+      clips half the frame to pure black; the darkest interior tiles still find
+      the dark dust/sky floor and preserve faint outer nebulosity.
+    - Taking tile medians (and ignoring the outermost 1-tile border when ``grid >= 4``)
+      makes the estimate immune to isolated dead pixels or thin dark stack-overlap
+      borders.
+    """
+    global_median = float(np.median(data))
+    if data.ndim != 2:
+        return global_median
+    height, width = data.shape
+    g = min(grid, height, width)
+    if g < 2:
+        return global_median
+    tile_h = height // g
+    tile_w = width // g
+    trimmed = data[: tile_h * g, : tile_w * g]
+    blocks = trimmed.reshape(g, tile_h, g, tile_w).transpose(0, 2, 1, 3)
+    tile_medians = np.median(blocks, axis=(2, 3))
+    interior = tile_medians[1:-1, 1:-1].ravel() if g >= 4 else tile_medians.ravel()
+    return min(float(np.percentile(interior, q)), global_median)
+
+
+def sky_floor(file_path: str | Path, q: float = 5.0) -> float:
+    """Return the dark sky-floor estimate for a floating-point FITS palette channel.
+
+    Uses the ``q``-th percentile of interior tile medians (capped at the global
+    median) so wide-field sky targets stay anchored at their sky pedestal while
+    nebula-filled close-ups do not clip faint nebulosity below the frame median.
+
+    Raises:
+        ValueError: If the image is not a finite float FITS.
+    """
+    data = _load_float_fits_data(file_path)
+    return _estimate_sky_floor(data, q=q)
+
+
+def signal_scale(file_path: str | Path, q: float = 99) -> float:
+    """Return ``1 / (Pq - sky_floor)`` for a palette channel, its bright reference.
+
+    The SHO/HOO palettes rescale each channel by this inverse span so that a
+    duo-stack OIII/Sii channel's nebulosity is not crushed by a star-pinned
+    global max: ``(x - sky_floor) * scale`` maps the channel's own Pq onto 1
+    while leaving the sky (at/below ``sky_floor``) at zero.  ``q`` is the
+    percentile of the reference (default 99), which lands above the nebula but
+    below the few saturated star cores (see doc/plans/duo-palette-orange.md).
+
+    Raises:
+        ValueError: If the image is not a finite float FITS, or has no signal
+            above its sky floor (everything within [sky_floor, sky_floor]).
+    """
+    data = _load_float_fits_data(file_path)
+    floor = _estimate_sky_floor(data)
+    reference = float(np.percentile(data, q))
+    span = reference - floor
     if span <= 0:
-        raise ValueError(f"Palette channel has no above-median signal: {file_path}")
+        raise ValueError(f"Palette channel has no above-sky signal: {file_path}")
     return 1.0 / span

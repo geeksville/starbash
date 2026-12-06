@@ -6,21 +6,51 @@ import numpy as np
 import pytest
 from astropy.io import fits
 
-from starbash.fits import signal_scale
+from starbash.fits import signal_scale, sky_floor
 
 
 def _write(path: Path, data: np.ndarray) -> None:
     fits.PrimaryHDU(data.astype(np.float32)).writeto(path)
 
 
-def test_signal_scale_is_inverse_of_p99_minus_median(tmp_path: Path) -> None:
+def test_signal_scale_is_inverse_of_p99_minus_sky_floor(tmp_path: Path) -> None:
     source = tmp_path / "oiii.fits"
     data = np.full((64, 64), 1e-3, dtype=np.float32)
     data[10:20, 10:20] = 1.4e-3
     data[5, 5] = 4.0  # a hot star: must not pin the reference
     _write(source, data)
     expected = 1.0 / (np.percentile(data, 99) - np.median(data))
+    assert sky_floor(source) == pytest.approx(1e-3)
     assert signal_scale(source) == pytest.approx(expected)
+
+
+def test_sky_floor_preserves_faint_nebula_on_nebula_filled_frame(tmp_path: Path) -> None:
+    """When >50% of the frame is nebula, sky_floor finds the dark dust/sky tiles."""
+    source = tmp_path / "nebula_filled.fits"
+    # 75% of the frame is filled with extended nebula at 0.0020..0.0040;
+    # only a dark dust lane (~20% of interior tiles) sits at 0.0010.
+    data = np.full((128, 128), 0.0025, dtype=np.float32)
+    data[16:112, 16:40] = 0.0010  # dark dust lane (interior tiles)
+    data[80:112, 80:112] = 0.0040  # bright core
+    data[0, 0] = 0.0  # single dead border pixel: must not pull floor to 0
+    _write(source, data)
+
+    floor = sky_floor(source)
+    assert floor == pytest.approx(0.0010)
+    assert floor < float(np.median(data))
+    expected_scale = 1.0 / (float(np.percentile(data, 99)) - floor)
+    assert signal_scale(source) == pytest.approx(expected_scale)
+
+
+def test_sky_floor_ignores_thin_dark_border_artifact(tmp_path: Path) -> None:
+    """A thin dark registration border at the frame edge must not drag sky_floor down."""
+    source = tmp_path / "bordered.fits"
+    data = np.full((128, 128), 0.0020, dtype=np.float32)
+    data[:4, :] = 0.0
+    data[:, -4:] = 0.0
+    data[40:60, 40:60] = 0.0050
+    _write(source, data)
+    assert sky_floor(source) == pytest.approx(0.0020)
 
 
 def test_sky_anchored_normalization_ignores_star_max(tmp_path: Path) -> None:
@@ -31,9 +61,9 @@ def test_sky_anchored_normalization_ignores_star_max(tmp_path: Path) -> None:
     base[3, 3] = 5.0  # one huge saturated star core
     _write(source, base)
     scale = signal_scale(source)
-    # (x - median) * scale maps the P99 onto 1; the star core shoots far beyond
+    # (x - sky_floor) * scale maps the P99 onto 1; the star core shoots far beyond
     # 1 and is clamped by the palette's min(..., 1).
-    assert (np.percentile(base, 99) - np.median(base)) * scale == pytest.approx(1.0)
+    assert (np.percentile(base, 99) - sky_floor(source)) * scale == pytest.approx(1.0)
     assert base[3, 3] * scale > 1.0
 
 
@@ -42,6 +72,8 @@ def test_signal_scale_rejects_integer_images(tmp_path: Path) -> None:
     fits.PrimaryHDU(np.zeros((8, 8), dtype=np.int32)).writeto(source)
     with pytest.raises(ValueError, match="floating-point"):
         signal_scale(source)
+    with pytest.raises(ValueError, match="floating-point"):
+        sky_floor(source)
 
 
 def test_signal_scale_rejects_non_finite_images(tmp_path: Path) -> None:
@@ -49,10 +81,12 @@ def test_signal_scale_rejects_non_finite_images(tmp_path: Path) -> None:
     _write(source, np.array([[0.0, 1.0, np.nan, 2.0]], dtype=np.float32))
     with pytest.raises(ValueError, match="non-finite"):
         signal_scale(source)
+    with pytest.raises(ValueError, match="non-finite"):
+        sky_floor(source)
 
 
 def test_signal_scale_rejects_constant_images(tmp_path: Path) -> None:
     source = tmp_path / "flat.fits"
     _write(source, np.full((8, 8), 0.5, dtype=np.float32))
-    with pytest.raises(ValueError, match="no above-median signal"):
+    with pytest.raises(ValueError, match="no above-sky signal"):
         signal_scale(source)
