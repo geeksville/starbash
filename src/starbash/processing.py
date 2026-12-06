@@ -265,6 +265,14 @@ class Processing(ProcessingLike):
     - run_master_stages(): Generate master calibration frames
     """
 
+    #: When set, this run is an *import* of a pre-stacked FITS folder
+    #: (doc/plans/import.md): "processed" outputs resolve to this folder and
+    #: a synthetic ``stack_import`` task seeds the graph.  Class-level so
+    #: ``__new__``-constructed test doubles still see it.
+    import_dir: Path | None = None
+    #: The seed task's payload for the current import run (set by run_import).
+    _import_seed: dict[str, Any] | None = None
+
     def __init__(self, sb: Starbash) -> None:
         self.sb: Starbash = sb
         self.context: dict[str, Any] = {}
@@ -591,6 +599,81 @@ class Processing(ProcessingLike):
 
         return results
 
+    def run_import(self, target_dir: str | Path, *, force: bool = False) -> list[ProcessingResult]:
+        """Import a folder of pre-stacked FITS as a processed target and run it.
+
+        ``sb import`` (doc/plans/import.md): canonicalise each channel file to
+        its ``stacked_<CH>.fits`` name, write the target's ``.starbash`` config
+        inside the folder, seed the graph with a synthetic ``stack_import`` task
+        and run the ordinary post-stack pipeline (crop -> background -> deblur/
+        denoise -> palette -> starnet -> veralux -> merge_stars -> thumbnail).
+        Re-running on a folder that already has ``.starbash`` reprocesses it:
+        the canonical files are re-verified and doit's up-to-date rules decide
+        what to rebuild (``force`` regenerates everything).
+
+        Args:
+            target_dir: the folder of pre-stacked FITS to import.
+            force: pass ``-a`` to doit (regenerate outputs even when unchanged).
+        """
+        import starbash
+        from starbash.importing import (
+            canonicalize,
+            channels_from_imported,
+            default_metadata,
+            detect_channels,
+            seed_rows,
+        )
+
+        target_dir = Path(target_dir).expanduser().resolve()
+        if not target_dir.is_dir():
+            raise UserHandledError(f"Import folder does not exist: {target_dir}")
+
+        # A folder that already has a .starbash config is a *reprocess*: rebuild
+        # the channels from the recorded block instead of re-scanning (the folder
+        # now also holds generated outputs like SHO.fits, which are not channels).
+        recorded = (
+            channels_from_imported(target_dir)
+            if (target_dir / ".starbash" / "main.toml").exists()
+            else None
+        )
+        if recorded is not None:
+            channels, original_map = recorded
+            canonical_paths = [ch.source for ch in channels]
+        else:
+            channels = detect_channels(target_dir)
+            original_map = {ch.channel: ch.source.name for ch in channels}
+            canonical_paths, _ = canonicalize(target_dir, channels)
+
+        target_hint = str(channels[0].header.get("OBJECT") or target_dir.name or "import")
+        shared_metadata = default_metadata(channels)
+        self.import_dir = target_dir
+        self._import_seed = {
+            "canonical_paths": canonical_paths,
+            "rows": seed_rows(canonical_paths, shared_metadata),
+            "default_metadata": shared_metadata,
+        }
+
+        key = self._import_process_key(target_dir, target_hint)
+
+        saved_force = starbash.force_regen
+        if force:
+            starbash.force_regen = True
+        try:
+            events.publish(events.EVENT_PROCESS_TARGET, {"target": key, "index": 1, "total": 1})
+            pt, tasks = self._import_job(key, target_dir, channels, original_map)
+
+            self.processed_target = pt
+            events.publish(events.EVENT_RUN_STARTED, {"target": key, "index": 1, "total": 1})
+            results = self._run_all_tasks(tasks, prune=False)
+            self._finish_runs(results)
+            return results
+        finally:
+            starbash.force_regen = saved_force
+            self.import_dir = None
+            self._import_seed = None
+            self.processed_target = None
+            cleanup_old_contexts()
+
     def _processed_target_of(self, tasks: list[TaskDict]) -> ProcessedTarget | None:
         """The :class:`ProcessedTarget` that owns a batch of tasks (or None)."""
         for task in tasks:
@@ -904,13 +987,25 @@ class Processing(ProcessingLike):
                 is_available=self._tool_available,
                 is_excluded=lambda s: is_excluded(pt.default_stages, s.get("name", "")),
             )
-            self._stage_selection = selection
 
             # Sort what survived: a consumer's 'after' may now name a role, or a
             # dropped role member (which redirects onto the winner).
+            if self.import_dir is not None:
+                # Import mode: the synthetic 'stack_import' task stands in for
+                # the stacker, so 'after = "stack_.*"' (and friends) must be able
+                # to resolve to it.  It joins the selection for *resolution* only
+                # -- it is a task, not a stage, so it must never be built here.
+                selection = StageSelection(
+                    stages=[*selection.stages, self._import_stage_dict()],
+                    roles=selection.roles,
+                    dropped=selection.dropped,
+                    roles_by_stage=selection.roles_by_stage,
+                )
+            self._stage_selection = selection
             stages = sort_stages(selection.stages, resolve=selection.resolve)
             self.doit.set_tasks([])  # a rebuild must not keep the previous pass's tasks
-            self._stages_to_tasks(stages)
+            self._add_import_seed_task(pt)  # no-op outside import mode
+            self._stages_to_tasks([s for s in stages if s.get("name") != "stack_import"])
 
             # Every stage in the merged recipe catalog gets a candidate task, but
             # only the ones whose inputs resolved do (see _create_task_dicts, which
@@ -926,6 +1021,124 @@ class Processing(ProcessingLike):
         raise RuntimeError(  # pragma: no cover - each pass excludes at least one stage
             "stage conflict resolution never converged"
         )
+
+    def _import_stage_dict(self) -> StageDict:
+        """The synthetic stage the seed task is tagged with (import mode only)."""
+        return {
+            "name": "stack_import",
+            "description": "Import pre-stacked channels (this target was imported with 'sb import')",
+            "outputs": [{"kind": "job"}],
+        }
+
+    def _add_import_seed_task(self, pt: ProcessedTarget) -> None:
+        """Add a real doit task whose outputs are the imported channels.
+
+        The task's name matches ``after = "stack_.*"`` (doc/plans/import.md
+        §5.4), its output rows carry the seeded metadata, and its context is the
+        current one plus ``final_output`` -> the import folder, so every
+        downstream stage resolves exactly as after a real stack.  The seed is
+        never executed: it contributes no high-value output, so ``process_all``
+        does not depend on it.
+        """
+        if self.import_dir is None or self._import_seed is None:
+            return
+        from starbash.doit import FileInfo
+
+        target = self.target or pt.name.name
+        name = f"stack_import_{target}"
+        base = str(self.import_dir)
+        info = FileInfo(base=base, image_rows=self._import_seed["rows"])
+        context = dict(self.context)
+        context["input"] = {0: info}
+        context["output"] = info
+        context["final_output"] = info
+        context["default_metadata"] = self._import_seed["default_metadata"]
+        context.pop("input_files", None)
+        task: TaskDict = {
+            "name": name,
+            # No file_dep: the canonical files are its *targets*, so listing them
+            # as deps too makes doit see a self-dependency (targets claimed by
+            # the task its own deps resolve to).  It is never executed anyway.
+            "file_dep": [],
+            "targets": [str(p) for p in self._import_seed["canonical_paths"]],
+            "actions": None,
+            "meta": {
+                "context": context,
+                "stage": self._import_stage_dict(),
+                "processing": self,
+                "processed_target": pt,
+                "is_master": False,
+            },
+        }
+        self.doit.add_task(task)
+        self._built_tasks.append(task)
+
+    def _import_process_key(self, import_dir: Path, target_hint: str) -> str:
+        """The processing-dir key for an import: a clean target-ish name.
+
+        Falls back to a short hash of the source path when the would-be key
+        already belongs to a *different* import dir (doc/plans/import.md §10),
+        so two same-basename folders never share a cache.
+        """
+        import hashlib
+
+        from starbash.doit_types import get_processing_dir
+
+        key = normalize_target_name(target_hint)
+        if not key:
+            key = normalize_target_name(import_dir.name) or "import"
+        proc = get_processing_dir() / key
+        recorded = ""
+        if proc.exists():
+            marker = proc / ".import-source"
+            try:
+                if marker.exists():
+                    recorded = marker.read_text(encoding="utf-8").strip()
+            except OSError:
+                recorded = ""
+            if recorded and Path(recorded).resolve() != import_dir.resolve():
+                digest = hashlib.sha1(str(import_dir.resolve()).encode("utf-8")).hexdigest()[:8]
+                logging.warning(
+                    "Processing dir '%s' belongs to %s; using '%s-%s' for %s",
+                    key,
+                    recorded,
+                    key,
+                    digest,
+                    import_dir,
+                )
+                key = f"{key}-{digest}"
+        return key
+
+    def _import_job(
+        self,
+        key: str,
+        target_dir: Path,
+        channels: list[Any],
+        channel_map: dict[str, str],
+    ) -> tuple[ProcessedTarget, list[TaskDict]]:
+        """Build the import's ProcessedTarget and full task graph (no execution)."""
+        from starbash.importing import synthetic_sessions
+
+        pt = ProcessedTarget(self, key)
+        try:
+            pt.set_import_info(
+                source_dir=str(target_dir),
+                target=key,
+                channels=channel_map,
+            )
+            marker = pt.name / ".import-source"
+            marker.write_text(f"{target_dir}\n", encoding="utf-8")
+            pt.config_valid = False
+
+            tasks = self._build_target_tasks(pt)
+            pt.config_valid = True
+        finally:
+            # The pipeline multiplexed over zero sessions; install the
+            # reporting-only sessions before the config is finalised (also on
+            # failure, so a build error is not masked by a report-template miss).
+            self.sessions = synthetic_sessions(channels)
+            pt.close()
+        return pt, tasks
 
     @property
     def stages(
@@ -1690,7 +1903,12 @@ class Processing(ProcessingLike):
 
         def tool_available(task: TaskDict) -> bool:
             stage = task_to_stage(task)
-            tool_name = get_safe(get_safe(stage, "tool"), "name")
+            tool = stage.get("tool") if hasattr(stage, "get") else None
+            tool_name = tool.get("name") if isinstance(tool, dict) else None
+            if not tool_name:
+                # A stage with no tool (the import 'stack_import' seed) runs
+                # unconditionally - mirroring _tool_available.
+                return True
             tool = tools.get(tool_name)
             if tool is not None and tool.is_available:
                 return True
@@ -2105,6 +2323,14 @@ class Processing(ProcessingLike):
             kind: The kind of output ("job", "processed", etc.)
             paths: List of Path objects for the outputs
         """
+        # Import mode (doc/plans/import.md §4 D1): the user's folder IS the
+        # processed target dir, so "processed" outputs land beside the imported
+        # channels and the .starbash config goes inside it.
+        if kind == "processed" and self.import_dir is not None:
+            import_dir = Path(self.import_dir)
+            os.makedirs(import_dir, exist_ok=True)
+            return FileInfo(base=str(import_dir), relative=".", repo=None)
+
         # Find the repo with matching kind
         dest_repo = self.sb.repo_manager.get_repo_by_kind(kind)
         if not dest_repo:

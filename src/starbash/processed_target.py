@@ -672,6 +672,28 @@ class ProcessedTarget:
             for key in ("start", "end", "filter", "imagetyp", "object", "telescop")
         )
 
+    def set_import_info(self, *, source_dir: str, target: str, channels: dict[str, str]) -> None:
+        """Record the ``[imported]`` block naming where this target came from.
+
+        Written by ``sb import``; persists with ``main.toml`` at :meth:`close`,
+        so a reprocess can re-verify the canonical mapping (doc/plans/import.md
+        §4 D6).  No-op on a read-only open.  (Named ``[imported]`` rather than
+        ``[import]`` because toml_repo reserves ``import`` for TOML imports.)
+        """
+        if self.read_only:
+            return
+        table = self.repo.get("imported", default=tomlkit.table(), do_create=True)
+        table["source_dir"] = source_dir
+        table["target"] = target
+        table["channels"] = channels
+
+    def import_info(self) -> dict[str, Any]:
+        """The target's ``[imported]`` block (``{}`` when not imported)."""
+        value = self.repo.get("imported", default={})
+        if not isinstance(value, dict):
+            return {}
+        return {str(key): val for key, val in value.items()}
+
     def _update_from_context(self) -> None:
         """Update the repo toml based on the current context.
 
