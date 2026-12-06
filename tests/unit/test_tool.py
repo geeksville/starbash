@@ -1273,8 +1273,12 @@ class TestCropRecipe:
         assert params["crop_width"]["default"] == "80%"
         assert params["crop_height"]["default"] == "80%"
         assert params["rotate_deg"]["default"] == 0
+        assert params["flip_x"]["default"] is False
+        assert params["flip_y"]["default"] is False
         assert 'crop_width=context["parameters"].crop_width' in stage["script"]
         assert 'crop_height=context["parameters"].crop_height' in stage["script"]
+        assert 'flip_x=context["parameters"].flip_x' in stage["script"]
+        assert 'flip_y=context["parameters"].flip_y' in stage["script"]
         assert stage["outputs"][0]["auto"]["prefix"] == "crop_"
 
     def test_default_manifest_includes_crop_recipe(self):

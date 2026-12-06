@@ -250,6 +250,51 @@ class TestCropFiles:
 
         run.assert_not_called()
 
+    def test_builds_flip_commands_after_crop_and_rotate(self, monkeypatch, tmp_path):
+        source = tmp_path / "input.fits"
+        destination = tmp_path / "output.fits"
+        run = MagicMock()
+        monkeypatch.setattr(crop.siril, "run", run)
+        monkeypatch.setattr(crop, "read_dimensions", lambda path: (1000, 800))
+        monkeypatch.setattr(crop, "context", {"process_dir": str(tmp_path)})
+
+        crop.crop_files([source], [destination], rotate_deg=90, flip_x=True, flip_y=True)
+
+        lines = run.call_args.args[0].splitlines()
+        assert lines == [
+            f'load "{source}"',
+            "crop 100 80 800 640",
+            "rotate 90 -interp=lanczos4 -nocrop",
+            "mirrory",
+            "mirrorx",
+            f'save "{destination}"',
+        ]
+
+    def test_omits_mirror_commands_by_default(self, monkeypatch, tmp_path):
+        run = MagicMock()
+        monkeypatch.setattr(crop.siril, "run", run)
+        monkeypatch.setattr(crop, "read_dimensions", lambda path: (1000, 800))
+        monkeypatch.setattr(crop, "context", {"process_dir": str(tmp_path)})
+
+        crop.crop_files([tmp_path / "in.fits"], [tmp_path / "out.fits"])
+
+        commands = run.call_args.args[0]
+        assert "mirrorx" not in commands
+        assert "mirrory" not in commands
+
+    @pytest.mark.parametrize(
+        ("param", "kwargs"), [("flip_x", {"flip_x": "true"}), ("flip_y", {"flip_y": 1})]
+    )
+    def test_rejects_non_boolean_flip_parameters(self, param, kwargs, monkeypatch, tmp_path):
+        run = MagicMock()
+        monkeypatch.setattr(crop.siril, "run", run)
+        monkeypatch.setattr(crop, "context", {"process_dir": str(tmp_path)})
+
+        with pytest.raises(ValueError, match=param):
+            crop.crop_files([Path("input.fits")], [Path("output.fits")], **kwargs)
+
+        run.assert_not_called()
+
 
 @pytest.mark.skipif(not SIRIL_AVAILABLE, reason="Siril is not installed")
 class TestCropFilesWithSiril:
@@ -264,7 +309,13 @@ class TestCropFilesWithSiril:
         return pixels
 
     def _crop(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, rotate_deg: int | float
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        rotate_deg: int | float = 0,
+        *,
+        flip_x: bool = False,
+        flip_y: bool = False,
     ) -> tuple[Path, np.ndarray]:
         source = tmp_path / "stacked.fits"
         # 240x128 is already a multiple of CROP_MULTIPLE, so "100%" keeps it all.
@@ -277,6 +328,8 @@ class TestCropFilesWithSiril:
             rotate_deg=rotate_deg,
             crop_width="100%",
             crop_height="100%",
+            flip_x=flip_x,
+            flip_y=flip_y,
         )
         return output, original
 
@@ -307,3 +360,25 @@ class TestCropFilesWithSiril:
         output, _ = self._crop(monkeypatch, tmp_path, 12)
 
         assert read_dimensions(output) == (240, 128)
+
+    def test_flip_x_mirrors_horizontally(self, monkeypatch, tmp_path):
+        output, original = self._crop(monkeypatch, tmp_path, flip_x=True)
+
+        assert read_dimensions(output) == (240, 128)
+        flipped = np.asarray(fits.getdata(output))
+        np.testing.assert_allclose(flipped, np.fliplr(original), atol=1e-6)
+
+    def test_flip_y_mirrors_vertically(self, monkeypatch, tmp_path):
+        output, original = self._crop(monkeypatch, tmp_path, flip_y=True)
+
+        assert read_dimensions(output) == (240, 128)
+        flipped = np.asarray(fits.getdata(output))
+        np.testing.assert_allclose(flipped, np.flipud(original), atol=1e-6)
+
+    def test_rotate_then_flip_flips_the_output_axes(self, monkeypatch, tmp_path):
+        output, original = self._crop(monkeypatch, tmp_path, 90, flip_x=True, flip_y=True)
+
+        assert read_dimensions(output) == (128, 240)
+        transformed = np.asarray(fits.getdata(output))
+        expected = np.flipud(np.fliplr(np.rot90(original, 1)))
+        np.testing.assert_allclose(transformed, expected, atol=1e-6)

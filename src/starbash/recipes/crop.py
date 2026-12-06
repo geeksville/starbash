@@ -169,11 +169,18 @@ def crop_files(
     rotate_deg: int | float = 0,
     crop_width: int | str = "80%",
     crop_height: int | str = "80%",
+    flip_x: bool = False,
+    flip_y: bool = False,
 ) -> None:
-    """Crop and rotate each input FITS file into its corresponding output.
+    """Crop, rotate, and optionally flip each input FITS file into its output.
 
     The crop rectangle (see :func:`crop_rectangle`) is applied first, then the
-    rotation, and the angle is normalized into ``[0, 360)``. An exact quarter turn
+    rotation, and finally any requested axis flips on the output image:
+
+    * ``flip_x=True`` mirrors horizontally (left-to-right, Siril ``mirrory``).
+    * ``flip_y=True`` mirrors vertically (top-to-bottom, Siril ``mirrorx``).
+
+    The rotation angle is normalized into ``[0, 360)``. An exact quarter turn
     keeps the whole rotated canvas, so ``rotate_deg = 90`` (or ``270``) swaps the
     output width and height; any other angle is rotated inside the crop
     rectangle's dimensions, discarding the rotated corners. See
@@ -189,6 +196,10 @@ def crop_files(
         raise ValueError(f"rotate_deg must be numeric, got {rotate_deg!r}")
     if not math.isfinite(rotate_deg):
         raise ValueError(f"rotate_deg must be finite, got {rotate_deg!r}")
+    if not isinstance(flip_x, bool):
+        raise ValueError(f"flip_x must be a boolean, got {flip_x!r}")
+    if not isinstance(flip_y, bool):
+        raise ValueError(f"flip_y must be a boolean, got {flip_y!r}")
 
     rotate_command = rotation_command(rotate_deg)
     if rotate_command:
@@ -200,6 +211,15 @@ def crop_files(
                 normalized,
             )
         logger.debug("Rotating by %g degrees using '%s'", normalized, rotate_command)
+
+    # Siril names its mirror commands after the reflection *axis* rather than
+    # the dimension reversed: ``mirrory`` flips horizontally (along X / cols),
+    # and ``mirrorx`` flips vertically (along Y / rows).
+    flip_commands: list[str] = []
+    if flip_x:
+        flip_commands.append("mirrory")
+    if flip_y:
+        flip_commands.append("mirrorx")
 
     commands: list[str] = []
     for input_path, output_path in zip(input_paths, output_paths, strict=True):
@@ -215,6 +235,7 @@ def crop_files(
         )
         if rotate_command:
             commands.append(rotate_command)
+        commands.extend(flip_commands)
         commands.append(f'save "{output_path}"')
 
     process_dir = context.get("process_dir")
