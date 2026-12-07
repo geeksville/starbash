@@ -93,3 +93,9 @@ Implementation and design plans live in `doc/plans/*.md` and are tracked in git.
   synthetic green is ignored as a mask because it includes Ha. Real-Siril tests
   cover green-only and blue-only emission, overlap, and the synthetic fallback.
   The separate BXT channel scale loss remains unresolved.
+- `doc/plans/github-large-exports.md` — offload `fat = true` `export.zip` archives
+  (100–200+ MB) from `git/blobs` + GitHub Pages to **GitHub Releases** assets
+  (explaining why Git LFS fails with GitHub Pages and free quotas), skip
+  unchanged Pages blobs (`git_blob_sha1()` + `GET /git/trees/gh-pages`) and
+  Release assets (`sha256` digest), and emit `export.json` for `sb import --url`.
+  **Approved 2026-12-07.**

@@ -80,15 +80,45 @@ finishes.
 Starbash publishes generated files from the local site directory, including:
 
 - target pages (including Processing & Dataset attribution and re-import instructions when `fat = true`);
-- per-target `targets/<slug>/export.zip` archives containing `.starbash/*.toml` (plus base `stacked*.fits` files when `[export].fat = true` in `about.toml`);
+- per-target `targets/<slug>/export.zip` archives:
+  - for `fat = false` targets (`.starbash/*.toml` only), `export.zip` is served directly from GitHub Pages;
+  - for `fat = true` targets (including base `stacked*.fits` files, often 100–200+ MB), `export.zip` is uploaded to the repository's `exports` **GitHub Release** (`https://github.com/<user>/starbash-public/releases/download/exports/<slug>-export.zip`) to stay within GitHub's 100 MiB Git file limit and 1 GB GitHub Pages site limit, with a small `targets/<slug>/export.json` pointer on GitHub Pages;
 - generated charts;
 - target hero or thumbnail images
+
+Unchanged files (matching Git blob SHA-1 on `gh-pages` or SHA-256 on the `exports` release) are skipped automatically on subsequent publishes.
 
 Visitors can re-import and reprocess any fat-exported target locally with:
 
 ```text
 sb import --url https://YOUR-GITHUB-USERNAME.github.io/starbash-public/targets/TARGET-SLUG/
 ```
+
+## GitHub rate limits
+
+A large site means many uploads, and GitHub can answer one with a **secondary
+rate limit** (`403`/`429`, and a body mentioning a rate limit). Starbash follows
+GitHub's
+[rate limit guidance](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)
+in two ways.
+
+**Staying under the limit (proactive).** Every response is checked against the
+authoritative `x-ratelimit-remaining` / `x-ratelimit-reset` headers. When a
+response reports the budget is exhausted (`x-ratelimit-remaining` is `0`),
+Starbash logs a warning and pauses the remaining uploads until
+`x-ratelimit-reset` before resuming. It only reacts to the `0` (exhausted)
+value, never to a low-but-nonzero count, as the docs advise.
+
+**Recovering when it is hit anyway (reactive).** If GitHub does answer with a
+rate-limit error, Starbash honours exactly the time GitHub gave (the
+`Retry-After` header, or the `x-ratelimit-reset` window) and then resumes — it
+does not escalate a wait that GitHub specified. When GitHub gives *no* hint at
+all, Starbash has to guess, so it grows the wait through a small **bounded**
+ladder (a minute, then 90s, then two minutes) and caps it there, rather than
+doubling without limit. Every pause logs a warning, and any request that gets
+through resets the ladder. If GitHub is still rate limiting after a handful of
+waits it stops with a message telling you to wait a few minutes and run
+`sb publish github` again.
 
 ## Sign in again
 

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import html
+import json
 import re
 import shutil
 import warnings
@@ -21,6 +23,27 @@ from starbash import console
 from starbash.citation import build_user_citation, default_github_target_url
 from starbash.paths import get_publish_site_dir
 from starbash.processed_target import ProcessedTarget, StageOption, stage_declarations
+from starbash.publish.github_publish import EXPORTS_RELEASE_TAG, RELEASE_ASSETS_MANIFEST
+
+
+def release_asset_download_url(
+    owner: str,
+    asset_name: str,
+    *,
+    repository: str = "starbash-public",
+    tag: str = EXPORTS_RELEASE_TAG,
+) -> str:
+    """Return the public download URL for an asset attached to the exports release."""
+    return f"https://github.com/{owner}/{repository}/releases/download/{tag}/{asset_name}"
+
+
+def _sha256_file(path: Path) -> str:
+    """Return the lowercase hex SHA-256 digest of ``path``."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def slugify(value: str) -> str:
@@ -399,6 +422,7 @@ class GitHubPublisher:
                 shutil.copyfileobj(source, destination)
             progress.update(task, description="Copied static assets", advance=1)
             index_targets: list[dict[str, Any]] = []
+            release_assets: list[dict[str, Any]] = []
             for directory, document, processed in targets:
                 about = document.get("about", {})
                 if not isinstance(about, dict):
@@ -462,6 +486,34 @@ class GitHubPublisher:
                 export_zip_path = posts / slug / "export.zip"
                 _write_export_zip(directory, export_zip_path, fat=is_fat_export)
 
+                export_url = "export.zip"
+                if is_fat_export and self.github_username:
+                    asset_name = f"{slug}-export.zip"
+                    download_url = release_asset_download_url(self.github_username, asset_name)
+                    zip_sha256 = _sha256_file(export_zip_path)
+                    zip_size = export_zip_path.stat().st_size
+                    (posts / slug / "export.json").write_text(
+                        json.dumps(
+                            {
+                                "url": download_url,
+                                "sha256": zip_sha256,
+                                "size": zip_size,
+                            },
+                            indent=2,
+                        )
+                        + "\n",
+                        encoding="utf-8",
+                    )
+                    release_assets.append(
+                        {
+                            "name": asset_name,
+                            "site_path": f"targets/{slug}/export.zip",
+                            "sha256": zip_sha256,
+                            "size": zip_size,
+                        }
+                    )
+                    export_url = download_url
+
                 # Attribution metadata (from about.toml / sessions.toml, falling back to user prefs)
                 processing_block = document.get("processing", {})
                 raw_proc_cit = (
@@ -511,7 +563,7 @@ class GitHubPublisher:
                     sessions=sessions,
                     stage_tree=stage_tree,
                     workflow_url=f"../../assets/targets/{slug}/main.toml",
-                    export_url="export.zip",
+                    export_url=export_url,
                     is_fat_export=is_fat_export,
                     reprocess_url=reprocess_url,
                     processing_citation=processing_citation,
@@ -529,6 +581,11 @@ class GitHubPublisher:
 
             index = self.environment.get_template("index.md.jinja").render(targets=index_targets)
             (self.site_dir / "index.md").write_text(index)
+            if release_assets:
+                (self.site_dir / RELEASE_ASSETS_MANIFEST).write_text(
+                    json.dumps({"assets": release_assets}, indent=2) + "\n",
+                    encoding="utf-8",
+                )
             progress.update(task, description="Wrote index", advance=1)
 
         return self.site_dir

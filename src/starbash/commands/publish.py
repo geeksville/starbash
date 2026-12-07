@@ -17,6 +17,7 @@ from starbash.publish.github_publish import (
     APP_INSTALLATION_URL,
     APP_SLUG,
     CLIENT_ID,
+    collect_release_assets,
     collect_site_files,
     credential_service,
     finish_device_login,
@@ -222,12 +223,17 @@ def _publish_github(dry_run: bool, login: bool) -> None:
 
     site = _rewrite(owner) if owner else _rewrite()
     files = collect_site_files(site)
+    release_assets = collect_release_assets(site)
     timestamp = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
     message = f"Publish Starbash images ({timestamp})"
     if dry_run:
-        console.print(f"Dry run: {len(files)} files, gh-pages, {message}")
+        console.print(
+            f"Dry run: {len(files)} site file(s), {len(release_assets)} release asset(s), gh-pages, {message}"
+        )
         for path in files:
             console.print(f"  {path.relative_to(site)} ({path.stat().st_size} bytes)")
+        for asset in release_assets:
+            console.print(f"  [release:exports] {asset.name} ({asset.size} bytes)")
         console.print("No GitHub repository, branch, commit, or Pages configuration was changed.")
         return
     assert credential is not None
@@ -243,7 +249,9 @@ def _publish_github(dry_run: bool, login: bool) -> None:
                 TimeElapsedColumn(),
                 console=console,
             ) as progress:
-                operation = progress.add_task("Contacting GitHub", total=10 + len(files))
+                operation = progress.add_task(
+                    "Contacting GitHub", total=10 + len(files) + len(release_assets)
+                )
 
                 def on_step(description: str, _completed: int, _total: int) -> None:
                     progress.update(operation, description=description, advance=1)
@@ -259,6 +267,7 @@ def _publish_github(dry_run: bool, login: bool) -> None:
                     message=message,
                     require_app=False,
                     on_step=on_step,
+                    release_assets=release_assets,
                 )
             console.print(
                 f"Uploaded {result.file_count} files to {result.pages_url} ... "

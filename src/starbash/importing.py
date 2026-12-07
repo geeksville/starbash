@@ -593,18 +593,74 @@ def _export_zip_url(url: str) -> str:
     return cleaned.rstrip("/") + "/export.zip"
 
 
+def _export_json_url(url: str) -> str:
+    """Resolve a target page URL to its ``export.json`` manifest URL."""
+    cleaned = url.strip()
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise UserHandledError(f"Import URL must be an http(s) URL: {url}")
+    return cleaned.rstrip("/") + "/export.json"
+
+
+def _sha256_file(path: Path) -> str:
+    """Return the lowercase hex SHA-256 digest of ``path``."""
+    import hashlib
+
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def download_export_zip(url: str, dest_zip: Path, *, timeout: float = 60.0) -> Path:
-    """Download ``<url>/export.zip`` (or direct ``.zip`` URL) to ``dest_zip``."""
+    """Download ``<url>/export.zip``, ``<url>/export.json`` target, or direct ``.zip`` URL."""
     zip_url = _export_zip_url(url)
+    expected_sha256: str | None = None
+    response: requests.Response | None = None
     try:
-        response = requests.get(
+        candidate = requests.get(
             zip_url,
             headers={"User-Agent": "starbash"},
             timeout=timeout,
             stream=True,
         )
+        if getattr(candidate, "status_code", 200) == 404 and not urlparse(
+            url.strip()
+        ).path.lower().endswith(".zip"):
+            candidate.close()
+            manifest_url = _export_json_url(url)
+            manifest_resp = requests.get(
+                manifest_url,
+                headers={"User-Agent": "starbash"},
+                timeout=timeout,
+            )
+            manifest_resp.raise_for_status()
+            manifest = manifest_resp.json()
+            resolved_url = (
+                str(manifest.get("url") or "").strip() if isinstance(manifest, dict) else ""
+            )
+            parsed_resolved = urlparse(resolved_url)
+            if parsed_resolved.scheme not in ("http", "https") or not parsed_resolved.netloc:
+                raise UserHandledError(
+                    f"Export manifest at {manifest_url} is missing a valid download URL."
+                )
+            raw_sha = manifest.get("sha256")
+            if isinstance(raw_sha, str) and raw_sha.strip():
+                expected_sha256 = raw_sha.strip().lower()
+            zip_url = resolved_url
+            response = requests.get(
+                zip_url,
+                headers={"User-Agent": "starbash"},
+                timeout=timeout,
+                stream=True,
+            )
+        else:
+            response = candidate
         response.raise_for_status()
-    except requests.RequestException as exc:
+    except UserHandledError:
+        raise
+    except (requests.RequestException, ValueError) as exc:
         raise UserHandledError(f"Could not download export archive from {zip_url}: {exc}") from exc
 
     dest_zip.parent.mkdir(parents=True, exist_ok=True)
@@ -612,6 +668,14 @@ def download_export_zip(url: str, dest_zip: Path, *, timeout: float = 60.0) -> P
         for chunk in response.iter_content(chunk_size=65536):
             if chunk:
                 handle.write(chunk)
+    if expected_sha256 is not None:
+        actual_sha256 = _sha256_file(dest_zip)
+        if actual_sha256 != expected_sha256:
+            dest_zip.unlink(missing_ok=True)
+            raise UserHandledError(
+                f"Downloaded export archive from {zip_url} failed SHA-256 verification "
+                f"(expected {expected_sha256}, got {actual_sha256})."
+            )
     return dest_zip
 
 

@@ -387,3 +387,162 @@ def test_refresh_if_needed_uses_a_rotation_a_request_already_made():
     assert refreshed.access_token == "new-access"
     assert refreshed.refresh_token == "new-refresh"
     assert refreshed.login == "octocat"
+
+
+def test_collect_site_files_excludes_release_manifest_and_fat_export_zips(tmp_path):
+    """The release manifest and any fat export.zip listed in it stay out of Git blobs."""
+    import json
+
+    (tmp_path / "index.md").write_text("site")
+    (tmp_path / "targets" / "m42").mkdir(parents=True)
+    (tmp_path / "targets" / "m42" / "export.zip").write_bytes(b"small-toml-zip")
+    (tmp_path / "targets" / "ngc281").mkdir(parents=True)
+    (tmp_path / "targets" / "ngc281" / "export.zip").write_bytes(b"huge-fits-zip")
+    (tmp_path / "targets" / "ngc281" / "export.json").write_text('{"url": "https://example"}\n')
+    (tmp_path / ".starbash-release-assets.json").write_text(
+        json.dumps(
+            {
+                "assets": [
+                    {
+                        "name": "ngc281-export.zip",
+                        "site_path": "targets/ngc281/export.zip",
+                        "sha256": "abc",
+                        "size": 13,
+                    }
+                ]
+            }
+        )
+    )
+
+    files = collect_site_files(tmp_path)
+    rels = [p.relative_to(tmp_path).as_posix() for p in files]
+    assert rels == [
+        "index.md",
+        "targets/m42/export.zip",
+        "targets/ngc281/export.json",
+    ]
+
+
+def test_upload_blobs_skips_unchanged_files_and_skips_commit_when_tree_matches(tmp_path):
+    """Files matching remote Git blob SHA-1 are not re-uploaded; identical trees skip commit."""
+    from starbash.publish.github_publish import git_blob_sha1
+
+    (tmp_path / "index.md").write_text("same")
+    (tmp_path / "m31.jpg").write_bytes(b"img-bytes")
+    files = collect_site_files(tmp_path)
+
+    service = _ready_service()
+    service.get_tree.return_value = {
+        "truncated": False,
+        "tree": [
+            {"path": "index.md", "type": "blob", "sha": git_blob_sha1(b"same")},
+            {"path": "m31.jpg", "type": "blob", "sha": git_blob_sha1(b"img-bytes")},
+        ],
+    }
+
+    steps: list[tuple[str, int, int]] = []
+    publish_site(
+        service,
+        "owner",
+        tmp_path,
+        files,
+        message="msg",
+        on_step=lambda d, c, t: steps.append((d, c, t)),
+    )
+
+    service.create_blob.assert_not_called()
+    service.create_tree.assert_not_called()
+    service.create_commit.assert_not_called()
+    service.update_branch.assert_not_called()
+    assert [c for _, c, _ in steps] == list(range(1, len(steps) + 1))
+
+    # Modify one file -> only that one file is uploaded and a new tree/commit is created.
+    (tmp_path / "index.md").write_text("updated")
+    publish_site(service, "owner", tmp_path, files, message="msg2")
+    service.create_blob.assert_called_once_with("owner", "starbash-public", b"updated")
+    service.create_tree.assert_called_once()
+    service.create_commit.assert_called_once()
+
+
+def test_publish_site_uploads_changed_release_assets_and_preserves_other_targets(tmp_path):
+    """Release assets skip matching sha256, replace changed same-name assets, never prune others."""
+    import hashlib
+    import json
+
+    (tmp_path / "index.md").write_text("site")
+    (tmp_path / "targets" / "unchanged").mkdir(parents=True)
+    unchanged_zip = tmp_path / "targets" / "unchanged" / "export.zip"
+    unchanged_zip.write_bytes(b"unchanged-bytes")
+    unchanged_sha = hashlib.sha256(b"unchanged-bytes").hexdigest()
+
+    (tmp_path / "targets" / "updated").mkdir(parents=True)
+    updated_zip = tmp_path / "targets" / "updated" / "export.zip"
+    updated_zip.write_bytes(b"new-bytes")
+    updated_sha = hashlib.sha256(b"new-bytes").hexdigest()
+
+    (tmp_path / ".starbash-release-assets.json").write_text(
+        json.dumps(
+            {
+                "assets": [
+                    {
+                        "name": "unchanged-export.zip",
+                        "site_path": "targets/unchanged/export.zip",
+                        "sha256": unchanged_sha,
+                        "size": unchanged_zip.stat().st_size,
+                    },
+                    {
+                        "name": "updated-export.zip",
+                        "site_path": "targets/updated/export.zip",
+                        "sha256": updated_sha,
+                        "size": updated_zip.stat().st_size,
+                    },
+                ]
+            }
+        )
+    )
+
+    service = _ready_service()
+    service.get_tree.return_value = None
+    service.ensure_release.return_value = {
+        "id": 7,
+        "assets": [
+            {
+                "id": 101,
+                "name": "unchanged-export.zip",
+                "state": "uploaded",
+                "digest": f"sha256:{unchanged_sha}",
+            },
+            {
+                "id": 102,
+                "name": "updated-export.zip",
+                "state": "uploaded",
+                "digest": "sha256:0000old",
+            },
+            {
+                "id": 103,
+                "name": "other-old-target-export.zip",
+                "state": "uploaded",
+                "digest": "sha256:1111",
+            },
+        ],
+    }
+
+    steps: list[tuple[str, int, int]] = []
+    files = collect_site_files(tmp_path)
+    result = publish_site(
+        service,
+        "owner",
+        tmp_path,
+        files,
+        message="msg",
+        on_step=lambda d, c, t: steps.append((d, c, t)),
+    )
+
+    # Unchanged skipped, updated deleted+uploaded, unrelated other-old-target untouched.
+    service.delete_release_asset.assert_called_once_with("owner", "starbash-public", 102)
+    service.upload_release_asset.assert_called_once_with(
+        "owner", "starbash-public", 7, "updated-export.zip", updated_zip
+    )
+    assert result.file_count == len(files) + 2
+    assert [c for _, c, _ in steps] == list(range(1, len(steps) + 1))
+    assert {t for _, _, t in steps} == {len(steps)}

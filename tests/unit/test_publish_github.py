@@ -377,11 +377,31 @@ def test_publisher_generates_non_fat_and_fat_export_zip_with_attribution(tmp_pat
     assert "[Kevin Hester](https://example.com/m42)" in m42_post
     assert "[Collector](https://collector.example)" in m42_post
     assert "License: CC-BY-4.0" in m42_post
-    assert "export.zip" in m42_post
+    assert "(export.zip)" in m42_post
+    assert not (site / "targets" / "m-42" / "export.json").exists()
     assert "starbash import --url" not in m42_post
 
+    # Fat export (ngc-281) is routed to GitHub Releases + export.json + manifest
+    import json
+
+    release_url = (
+        "https://github.com/geeksville/starbash-public/releases/download/exports/ngc-281-export.zip"
+    )
     ngc_post = (site / "targets" / "ngc-281.md").read_text()
+    assert f"({release_url})" in ngc_post
     assert (
         "starbash import --url https://geeksville.github.io/starbash-public/targets/ngc-281/"
         in ngc_post
     )
+    export_json = json.loads((site / "targets" / "ngc-281" / "export.json").read_text())
+    assert export_json["url"] == release_url
+    assert len(export_json["sha256"]) == 64
+    manifest = json.loads((site / ".starbash-release-assets.json").read_text())
+    assert manifest["assets"] == [
+        {
+            "name": "ngc-281-export.zip",
+            "site_path": "targets/ngc-281/export.zip",
+            "sha256": export_json["sha256"],
+            "size": fat_zip.stat().st_size,
+        }
+    ]

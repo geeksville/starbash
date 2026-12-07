@@ -11,6 +11,9 @@ user (Rich panels + prompts in the CLI, a dialog in the GUI).
 
 from __future__ import annotations
 
+import hashlib
+import json
+import logging
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -21,6 +24,13 @@ from typing import Any
 from starbash.publish.credentials import GitHubCredential, GitHubCredentialStore
 from starbash.publish.github_service import DeviceCode, GitHubError, GitHubService
 
+logger = logging.getLogger(__name__)
+
+#: Tag name of the rolling GitHub Release holding large ``fat = true`` export zips.
+EXPORTS_RELEASE_TAG = "exports"
+#: Sidecar manifest written into the local site dir listing Release-hosted assets.
+RELEASE_ASSETS_MANIFEST = ".starbash-release-assets.json"
+
 __all__ = [
     "APP_INSTALLATION_URL",
     "APP_SLUG",
@@ -30,15 +40,19 @@ __all__ = [
     "UPLOAD_PATH_BLACKLIST",
     "GitHubAppNotInstalledError",
     "PublishResult",
+    "ReleaseAssetSpec",
     "StepReporter",
+    "collect_release_assets",
     "collect_site_files",
     "credential_service",
     "finish_device_login",
+    "git_blob_sha1",
     "pages_url_for",
     "publish_site",
     "refresh_if_needed",
     "save_credential",
     "upload_blobs",
+    "upload_release_assets",
 ]
 
 #: Public OAuth client id of the Starbash GitHub App.
@@ -51,12 +65,24 @@ APP_INSTALLATION_URL = f"https://github.com/apps/{APP_SLUG}/installations/new"
 #: GitHub Pages needs a public repository (or a paid plan) to serve a site.
 PUBLISH_REPOSITORY = "starbash-public"
 #: Path prefixes (relative to the site root) that must never be uploaded: the
-#: ``Gemfile`` bundle serves Jekyll locally, and a stray credential file is secret.
-UPLOAD_PATH_BLACKLIST = ("Gemfile", "github-auth.toml")
+#: ``Gemfile`` bundle serves Jekyll locally, a stray credential file is secret,
+#: and the local release-assets manifest drives Release uploads.
+UPLOAD_PATH_BLACKLIST = ("Gemfile", "github-auth.toml", RELEASE_ASSETS_MANIFEST)
 #: How many blob uploads run at once (GitHub is happy with a handful, not hundreds).
 MAX_BLOB_UPLOADS = 4
 #: How many ``on_step`` calls :func:`publish_site` makes, excluding one per file.
 _FIXED_STEPS = 10
+
+
+@dataclass(frozen=True)
+class ReleaseAssetSpec:
+    """One export archive scheduled for upload to the rolling GitHub Release."""
+
+    name: str
+    site_path: str
+    local_path: Path
+    sha256: str
+    size: int
 
 
 class GitHubAppNotInstalledError(GitHubError):
@@ -166,27 +192,101 @@ def finish_device_login(
     return GitHubCredential.from_token_response(token)
 
 
+def git_blob_sha1(content: bytes) -> str:
+    """Return the Git blob SHA-1 digest for ``content`` (``sha1(b"blob <len>\\0" + data)``)."""
+    header = f"blob {len(content)}\0".encode("ascii")
+    return hashlib.sha1(header + content).hexdigest()
+
+
+def collect_release_assets(site: Path) -> list[ReleaseAssetSpec]:
+    """Read ``site/.starbash-release-assets.json`` and return the Release assets to publish."""
+    manifest_path = site / RELEASE_ASSETS_MANIFEST
+    if not manifest_path.is_file():
+        return []
+    try:
+        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.warning("Ignoring malformed release assets manifest %s: %s", manifest_path, exc)
+        return []
+    raw_assets = payload.get("assets") if isinstance(payload, dict) else None
+    if not isinstance(raw_assets, list):
+        return []
+
+    specs: list[ReleaseAssetSpec] = []
+    for item in raw_assets:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        site_path = str(item.get("site_path") or "").strip()
+        sha256 = str(item.get("sha256") or "").strip().lower()
+        size = int(item.get("size") or 0)
+        if not name or not site_path:
+            continue
+        local_path = site / site_path
+        if not local_path.is_file():
+            continue
+        specs.append(
+            ReleaseAssetSpec(
+                name=name,
+                site_path=site_path,
+                local_path=local_path,
+                sha256=sha256,
+                size=size or local_path.stat().st_size,
+            )
+        )
+    return sorted(specs, key=lambda spec: spec.name)
+
+
 def collect_site_files(
     site: Path, *, blacklist: tuple[str, ...] = UPLOAD_PATH_BLACKLIST
 ) -> list[Path]:
-    """Return the uploadable files of a generated site, in a stable order.
+    """Return the uploadable Git-blob files of a generated site, in a stable order.
 
-    Git metadata, the Jekyll cache and any intermediate ``_site`` tree stay local;
+    Git metadata, the Jekyll cache, any intermediate ``_site`` tree, and any
+    ``export.zip`` scheduled for GitHub Releases stay out of the Git tree;
     ``blacklist`` holds path prefixes (relative to ``site``) that must not be uploaded.
     """
+    release_paths = {spec.site_path for spec in collect_release_assets(site)}
     files: list[Path] = []
     for path in site.rglob("*"):
         if not path.is_file():
             continue
         if ".git" in path.parts or ".jekyll-cache" in path.parts or "_site" in path.parts:
             continue
-        if path.relative_to(site).as_posix().startswith(blacklist):
+        rel = path.relative_to(site).as_posix()
+        if rel.startswith(blacklist) or rel in release_paths:
             continue
         files.append(path)
     # Sort by the site-relative posix path, not by the Path objects themselves:
     # Path comparison is case-insensitive on Windows, so sorting the paths gave a
     # different order there ("images/m31.jpg" before "README.md").
     return sorted(files, key=lambda path: path.relative_to(site).as_posix())
+
+
+def _remote_tree_blobs(
+    service: GitHubService, owner: str, repository: str, branch: str = "gh-pages"
+) -> dict[str, str]:
+    """Return ``{site_relative_path: git_blob_sha1}`` on ``branch``, or ``{}`` if unavailable."""
+    get_tree = getattr(service, "get_tree", None)
+    if not callable(get_tree):
+        return {}
+    try:
+        tree_doc = get_tree(owner, repository, branch, recursive=True)
+    except GitHubError as exc:
+        logger.debug("Could not fetch remote %s tree for blob diffing: %s", branch, exc)
+        return {}
+    if not isinstance(tree_doc, dict) or tree_doc.get("truncated"):
+        return {}
+    entries = tree_doc.get("tree")
+    if not isinstance(entries, list):
+        return {}
+    remote: dict[str, str] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("type") == "blob" and entry.get("path") and entry.get("sha"):
+            remote[str(entry["path"])] = str(entry["sha"])
+    return remote
 
 
 def upload_blobs(
@@ -197,18 +297,26 @@ def upload_blobs(
     *,
     repository: str = PUBLISH_REPOSITORY,
     max_workers: int = MAX_BLOB_UPLOADS,
+    remote_blobs: dict[str, str] | None = None,
     on_blob: Callable[[str], None] | None = None,
 ) -> list[dict[str, str]]:
-    """Upload ``files`` as independent Git blobs, a few at a time.
+    """Upload ``files`` as independent Git blobs, skipping any unchanged on remote.
 
     Blob uploads are independent HTTP calls, so they run concurrently; each entry is
     appended as its upload finishes (tree entries are order-insensitive).  When
-    ``on_blob`` is given it receives the uploaded file's site-relative path.
+    ``remote_blobs`` maps a file's site-relative path to the same Git blob SHA-1,
+    the upload is skipped and the existing SHA is reused.  When ``on_blob`` is given
+    it receives the site-relative path of each completed (uploaded or skipped) file.
     """
+    existing = remote_blobs or {}
 
     def upload(path: Path) -> tuple[str, str]:
         relative_path = path.relative_to(site).as_posix()
-        blob = service.create_blob(owner, repository, path.read_bytes())
+        content = path.read_bytes()
+        local_sha = git_blob_sha1(content)
+        if existing.get(relative_path) == local_sha:
+            return relative_path, local_sha
+        blob = service.create_blob(owner, repository, content)
         return relative_path, blob
 
     entries: list[dict[str, str]] = []
@@ -231,6 +339,67 @@ def upload_blobs(
     return entries
 
 
+def _asset_matches_sha256(asset: dict[str, Any], expected_sha256: str) -> bool:
+    """Return True when a GitHub Release asset is uploaded and matches ``expected_sha256``."""
+    if asset.get("state") != "uploaded" or not expected_sha256:
+        return False
+    digest = str(asset.get("digest") or "").strip().lower()
+    return digest == f"sha256:{expected_sha256.lower()}"
+
+
+def upload_release_assets(
+    service: GitHubService,
+    owner: str,
+    assets: list[ReleaseAssetSpec],
+    *,
+    repository: str = PUBLISH_REPOSITORY,
+    tag: str = EXPORTS_RELEASE_TAG,
+    on_asset: Callable[[str], None] | None = None,
+) -> int:
+    """Upload ``assets`` to the rolling GitHub Release, skipping unchanged archives.
+
+    Existing assets for other targets on the release are preserved untouched.
+    Same-name assets with a mismatched SHA-256 or broken ``starter`` state are
+    deleted before re-uploading. Returns the number of assets actually uploaded.
+    """
+    if not assets:
+        return 0
+    release = service.ensure_release(
+        owner,
+        repository,
+        tag,
+        target_commitish="main",
+        release_name="Target Export Archives",
+        body="Large Starbash target export archives for reprocessing with 'sb import --url'.",
+    )
+    release_id = int(release["id"])
+    raw_existing = release.get("assets")
+    existing_by_name: dict[str, dict[str, Any]] = {}
+    if isinstance(raw_existing, list):
+        for item in raw_existing:
+            if isinstance(item, dict) and item.get("name"):
+                existing_by_name[str(item["name"])] = item
+
+    uploaded_count = 0
+    for spec in assets:
+        prior = existing_by_name.get(spec.name)
+        if prior is not None and _asset_matches_sha256(prior, spec.sha256):
+            logger.info("Skipping unchanged release asset %s", spec.name)
+            if on_asset is not None:
+                on_asset(f"Skipped unchanged release asset {spec.name}")
+            continue
+        if prior is not None:
+            prior_id = prior.get("id")
+            if isinstance(prior_id, int):
+                service.delete_release_asset(owner, repository, prior_id)
+        service.upload_release_asset(owner, repository, release_id, spec.name, spec.local_path)
+        uploaded_count += 1
+        if on_asset is not None:
+            on_asset(f"Uploaded release asset {spec.name}")
+
+    return uploaded_count
+
+
 def publish_site(
     service: GitHubService,
     owner: str,
@@ -241,6 +410,7 @@ def publish_site(
     repository: str = PUBLISH_REPOSITORY,
     require_app: bool = True,
     on_step: StepReporter | None = None,
+    release_assets: list[ReleaseAssetSpec] | None = None,
 ) -> PublishResult:
     """Upload a generated site and (re)configure GitHub Pages for it.
 
@@ -254,12 +424,15 @@ def publish_site(
         require_app: check the App installation first.  A front end that has already
             guided the user through installation (the CLI does) passes ``False``.
         on_step: called after each step with ``(description, completed, total)``.
+        release_assets: optional Release-hosted archives; defaults to reading
+            ``site/.starbash-release-assets.json``.
 
     Raises:
         GitHubAppNotInstalledError: when ``require_app`` is set and the App is missing.
         GitHubError: when GitHub rejects any part of the publication.
     """
-    total = _FIXED_STEPS + len(files)
+    assets = list(release_assets) if release_assets is not None else collect_release_assets(site)
+    total = _FIXED_STEPS + len(files) + len(assets)
     completed = 0
     pages_url = pages_url_for(owner, repository)
 
@@ -290,22 +463,40 @@ def publish_site(
     else:
         step("Repository is ready")
 
+    if assets:
+        upload_release_assets(
+            service,
+            owner,
+            assets,
+            repository=repository,
+            on_asset=step,
+        )
+
+    remote_blobs = _remote_tree_blobs(service, owner, repository, "gh-pages")
     entries = upload_blobs(
         service,
         owner,
         site,
         files,
         repository=repository,
+        remote_blobs=remote_blobs,
         on_blob=lambda relative_path: step(f"Uploaded {relative_path}"),
     )
-    tree = service.create_tree(owner, repository, entries)
-    step("Created the Git tree")
-    commit = service.create_commit(owner, repository, message, tree)
-    step("Created the publication commit")
-    service.update_branch(owner, repository, commit)
-    step("Updated the gh-pages branch")
+    local_tree_map = {entry["path"]: entry["sha"] for entry in entries}
+    if remote_blobs and local_tree_map == remote_blobs:
+        step("Git tree unchanged")
+        step("No new commit needed")
+        step("gh-pages branch up to date")
+    else:
+        tree = service.create_tree(owner, repository, entries)
+        step("Created the Git tree")
+        commit = service.create_commit(owner, repository, message, tree)
+        step("Created the publication commit")
+        service.update_branch(owner, repository, commit)
+        step("Updated the gh-pages branch")
+
     service.configure_pages(owner, repository)
     step("Configured GitHub Pages")
     step("GitHub Pages deployment complete")
 
-    return PublishResult(owner=owner, pages_url=pages_url, file_count=len(files))
+    return PublishResult(owner=owner, pages_url=pages_url, file_count=len(files) + len(assets))

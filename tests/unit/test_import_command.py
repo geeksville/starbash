@@ -381,6 +381,108 @@ class TestImportCommandCli:
         )
         assert sessions_doc["sessions"][0]["citation"]["authors"][0]["name"] == "RemoteUser"
 
+    def test_import_url_falls_back_to_export_json_for_release_hosted_archive(
+        self,
+        setup_test_environment,
+        mock_analytics,
+        fake_tools,
+        processed_repo,
+        tmp_path,
+        monkeypatch,
+    ):
+        import hashlib
+        import json
+
+        from starbash.processing import Processing
+
+        src = tmp_path / "zip_src"
+        src.mkdir()
+        write_fits(src / "stacked_Ha.fits", filt="H", obj="NGC 281W")
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr(
+                ".starbash/main.toml",
+                '[repo]\nkind = "processed-target"\n[imported]\ntarget = "ngc281w"\n'
+                '[imported.channels]\nHa = "NGC 281 Ha.fit"\n',
+            )
+            zf.writestr(
+                ".starbash/about.toml",
+                '[about]\nimported = true\n[target]\nid = "NGC 281W"\n[export]\nfat = true\n',
+            )
+            zf.write(src / "stacked_Ha.fits", arcname="stacked_Ha.fits")
+        zip_bytes = buf.getvalue()
+        zip_sha = hashlib.sha256(zip_bytes).hexdigest()
+        release_url = "https://github.com/geeksville/starbash-public/releases/download/exports/ngc281w-export.zip"
+
+        class FakeResp:
+            def __init__(self, status_code: int, body: bytes) -> None:
+                self.status_code = status_code
+                self._body = body
+
+            def close(self) -> None:
+                pass
+
+            def raise_for_status(self) -> None:
+                if self.status_code >= 400:
+                    import requests
+
+                    raise requests.HTTPError(f"{self.status_code}")
+
+            def json(self) -> Any:
+                return json.loads(self._body.decode("utf-8"))
+
+            def iter_content(self, chunk_size: int = 65536):
+                yield self._body
+
+        seen_urls: list[str] = []
+
+        def fake_get(url: str, **kwargs):
+            seen_urls.append(url)
+            if url.endswith("/export.zip"):
+                return FakeResp(404, b"Not Found")
+            if url.endswith("/export.json"):
+                return FakeResp(
+                    200,
+                    json.dumps({"url": release_url, "sha256": zip_sha}).encode("utf-8"),
+                )
+            if url == release_url:
+                return FakeResp(200, zip_bytes)
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        monkeypatch.setattr("starbash.importing.requests.get", fake_get)
+        monkeypatch.setattr(Processing, "_run_all_tasks", lambda self, tasks, prune=True: [])
+
+        runner = CliRunner(env={"NO_COLOR": "1", "TERM": "dumb"})
+        result = runner.invoke(
+            app,
+            ["import", "--url", "https://geeksville.github.io/starbash-public/targets/ngc281w/"],
+        )
+        assert result.exit_code == 0, result.output
+        assert seen_urls == [
+            "https://geeksville.github.io/starbash-public/targets/ngc281w/export.zip",
+            "https://geeksville.github.io/starbash-public/targets/ngc281w/export.json",
+            release_url,
+        ]
+        assert (processed_repo / "ngc281w" / "stacked_Ha.fits").exists()
+
+        # Corrupted checksum is rejected cleanly.
+        def bad_sha_get(url: str, **kwargs):
+            if url.endswith("/export.zip"):
+                return FakeResp(404, b"Not Found")
+            if url.endswith("/export.json"):
+                return FakeResp(
+                    200,
+                    json.dumps({"url": release_url, "sha256": "0" * 64}).encode("utf-8"),
+                )
+            return FakeResp(200, zip_bytes)
+
+        monkeypatch.setattr("starbash.importing.requests.get", bad_sha_get)
+        bad_result = runner.invoke(
+            app,
+            ["import", "--url", "https://geeksville.github.io/starbash-public/targets/ngc281w/"],
+        )
+        assert bad_result.exit_code == 1
+
     def test_import_url_rejects_non_fat_export(
         self,
         setup_test_environment,
