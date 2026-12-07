@@ -31,14 +31,15 @@ M42/
 The authoritative target workflow configuration. It contains the target
 configuration sections other than `about` and `sessions`, including repository
 metadata, target-level `[[stages]]` selections and exclusions, processing
-parameter overrides, and processing citation information if present.
+parameter overrides, and `[imported]` provenance if the target was imported.
 
 User edits to this file must survive subsequent processing runs. Automatic stage
 discovery may add missing stage entries, but must not overwrite explicit choices.
 
 #### `.starbash/about.toml`
 
-Generated report-oriented information about the target:
+Generated report-oriented information about the target, `[export]` settings
+(`fat = true|false`), `[about].imported`, and `[processing.citation]` (CFF 1.2.0).
 
 
 This file should contain no per-frame data.
@@ -170,7 +171,7 @@ Add or update tests for:
 - **Precedence:** Use only the `.starbash` files; do not merge alternate layouts.
 - **Session ownership:** Keep session-specific `stages` and `masters` in
   `sessions.toml`.
-- **Citation:** Keep `[processing.citation]` in `main.toml`.
+- **Citation:** Keep `[processing.citation]` in `about.toml` (generated from user preferences; see `doc/toml/processed-target.md`).
 - **Publication:** Publish the complete `main.toml`.
 - **Existing publisher:** Publish only targets using the `.starbash` layout.
 - **Scope:** Processed targets only. Generated master metadata remains unchanged.

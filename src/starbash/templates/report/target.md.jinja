@@ -33,6 +33,33 @@ The stages used to process this target, with each stage's parameters:
 [View processing workflow]({{ workflow_url }})
 {% endif %}
 
+{% if processing_citation or session_citations or export_url %}
+## Attribution & Export
+
+{% if session_citations %}
+**Dataset captured by:**
+{% for cit in session_citations %}
+- {{ ([ '[' ~ cit.author ~ '](' ~ cit.url ~ ')' if cit.author and cit.url else cit.author, ('[' ~ cit.url ~ '](' ~ cit.url ~ ')') if (not cit.author and cit.url) else none, cit.email, ('License: ' ~ cit.license) if cit.license else none] | select | join(' · ')) }}
+{% endfor %}
+
+{% endif %}
+{% if processing_citation %}
+**Processed by:** {{ ([ '[' ~ processing_citation.author ~ '](' ~ processing_citation.url ~ ')' if processing_citation.author and processing_citation.url else processing_citation.author, ('[' ~ processing_citation.url ~ '](' ~ processing_citation.url ~ ')') if (not processing_citation.author and processing_citation.url) else none, processing_citation.email, ('License: ' ~ processing_citation.license) if processing_citation.license else none, ('Starbash ' ~ processing_citation.version) if processing_citation.version else 'Starbash'] | select | join(' · ')) }}
+
+{% endif %}
+{% if export_url %}
+[Download Starbash export archive (`export.zip`)]({{ export_url }})
+{% endif %}
+
+{% if is_fat_export %}
+Anyone can download and reprocess this target as they wish by running:
+
+```bash
+starbash import --url {{ reprocess_url | default('<this-target-url>', true) }}
+```
+{% endif %}
+{% endif %}
+
 ## Sessions
 
 {% for session in sessions %}

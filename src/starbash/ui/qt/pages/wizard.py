@@ -270,6 +270,12 @@ class YouPage(SetupPage):
         self._name.setObjectName("wizardName")
         self._email = QLineEdit(str(repo.get("user.email", "") or ""))
         self._email.setObjectName("wizardEmail")
+        self._website = QLineEdit(str(repo.get("user.website", "") or ""))
+        self._website.setObjectName("wizardWebsite")
+        self._website.setPlaceholderText("Optional, defaults to your GitHub Pages site")
+        self._license = QLineEdit(str(repo.get("user.license", "") or ""))
+        self._license.setObjectName("wizardLicense")
+        self._license.setPlaceholderText("Optional, e.g. CC-BY-4.0")
         self._analytics = QCheckBox("Send anonymous crash reports and usage data (please!)")
         self._analytics.setObjectName("wizardAnalytics")
         self._analytics.setChecked(analytics_enabled(repo))
@@ -286,6 +292,8 @@ class YouPage(SetupPage):
         form = QFormLayout(self)
         form.addRow("Name", self._name)
         form.addRow("Email (optional)", self._email)
+        form.addRow("Website (optional)", self._website)
+        form.addRow("License (optional)", self._license)
         form.addRow("", self._analytics)
         form.addRow("", self._include_email)
 
@@ -296,6 +304,8 @@ class YouPage(SetupPage):
         self._name.textChanged.connect(self._on_name_changed)
         self.registerField("user.name", self._name)
         self.registerField("user.email", self._email)
+        self.registerField("user.website", self._website)
+        self.registerField("user.license", self._license)
 
     def _on_name_changed(self, _text: str) -> None:
         """*Next* follows the name's non-emptiness (see :meth:`isComplete`)."""
@@ -320,6 +330,8 @@ class YouPage(SetupPage):
         repo = self.sb.user_repo
         repo.set("user.name", name)
         repo.set("user.email", self._email.text().strip())
+        repo.set("user.website", self._website.text().strip())
+        repo.set("user.license", self._license.text().strip())
         repo.set("analytics.enabled", self._analytics.isChecked())
         repo.set("analytics.include_user", self._include_email.isChecked())
         repo.write_config()

@@ -1,156 +1,135 @@
-"""The ``sb import`` command: turn folders of pre-stacked FITS into processed targets.
+"""The ``sb import`` command: turn pre-stacked FITS folders or exported URLs into processed targets.
 
-``sb import <folder>`` canonicalises the folder's channel files, writes a
-``.starbash`` config inside it and runs the initial auto-processing pipeline;
-re-running on a folder that already has ``.starbash`` reprocesses it.  ``sb
-import --list`` shows the folders recorded in the user preferences (the
-``[imports]`` registry), which doubles as label lookup for reprocessing.
+``sb import --dir <dirname>`` scans ``<dirname>`` for pre-stacked channel FITS
+files, copies them into a target folder inside the configured ``processed``
+repository, writes ``.starbash/`` inside that target folder, and runs the
+initial auto-processing pipeline.
+
+``sb import --url <url>`` fetches ``<url>/export.zip`` from a published Starbash
+target (if it is a fat export containing FITS data), unpacks it into the
+``processed`` repository, and runs the pipeline locally.
 """
 
 from __future__ import annotations
 
+import tempfile
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated
 
 import typer
-from rich.table import Table
 
 from starbash import console
-from starbash.aliases import normalize_target_name
 from starbash.app import Starbash
-from starbash.commands import TABLE_COLUMN_STYLE, TABLE_HEADER_STYLE, TABLE_VALUE_STYLE
 from starbash.commands.process import ProcessingView
-from starbash.exception import UserHandledError
-from starbash.processed_target import ProcessedTarget
+from starbash.exception import UserHandledError, raise_missing_repo
+from starbash.importing import (
+    copy_channels_to_target,
+    detect_channels,
+    disambiguate_target_name,
+    download_export_zip,
+    extract_export_zip,
+    resolve_dataset_citation,
+)
 from starbash.processing import Processing
 
 app = typer.Typer()
 
-#: The user-preferences key holding known import folders.
-_IMPORTS_KEY = "imports.dirs"
+
+def _processed_repo_root(sb: Starbash) -> Path:
+    """Return the local ``processed`` repository root, or raise a clear error."""
+    repo = sb.repo_manager.get_repo_by_kind("processed")
+    if repo is None:
+        raise_missing_repo("processed")
+    root = repo.get_path()
+    if root is None:
+        raise UserHandledError(
+            "The configured 'processed' repository has no local filesystem path."
+        )
+    root.mkdir(parents=True, exist_ok=True)
+    return root
 
 
-def _registry_dirs(sb: Starbash) -> list[str]:
-    """The ``[imports].dirs`` list from the user preferences (best-effort)."""
-    try:
-        dirs = sb.user_repo.get(_IMPORTS_KEY, default=[])
-    except Exception:  # noqa: BLE001 - a broken prefs file must not crash commands
-        return []
-    return [str(d) for d in dirs] if isinstance(dirs, list) else []
+def _import_from_dir(sb: Starbash, source_dir: Path, *, force: bool) -> None:
+    """Import pre-stacked FITS from ``source_dir`` into the ``processed`` repo."""
+    source_dir = source_dir.expanduser().resolve()
+    if not source_dir.is_dir():
+        raise UserHandledError(f"Import folder does not exist: {source_dir}")
 
+    processed_root = _processed_repo_root(sb)
+    channels = detect_channels(source_dir)
+    base_name = str(channels[0].header.get("OBJECT") or source_dir.name or "import")
+    target_name = disambiguate_target_name(processed_root, base_name)
+    target_dir = processed_root / target_name
 
-def _register_import_dir(sb: Starbash, import_dir: Path) -> None:
-    """Record an import folder in the user preferences (deduplicated)."""
-    dirs = _registry_dirs(sb)
-    key = str(import_dir.resolve())
-    if key not in dirs:
-        dirs.append(key)
-        sb.user_repo.set(_IMPORTS_KEY, dirs)
-        sb.user_repo.write_config()
-
-
-def _dir_import_info(import_dir: Path) -> dict[str, Any]:
-    """Read a previously imported folder's ``[import]`` block (or {})."""
-    marker = import_dir / ".starbash" / "main.toml"
-    if not marker.exists():
-        return {}
-    try:
-        return ProcessedTarget.open(import_dir).import_info()
-    except Exception:  # noqa: BLE001 - one bad target must not break the listing
-        return {}
-
-
-def _resolve_import_arg(sb: Starbash, what: str) -> Path:
-    """Resolve a command argument to an import folder.
-
-    Accepts an existing folder path, or a label from ``sb import --list`` (a
-    recorded folder's basename or its ``[import].target``) for reprocessing.
-    """
-    p = Path(what).expanduser()
-    if p.is_dir():
-        return p
-
-    wanted = normalize_target_name(what)
-    for entry in _registry_dirs(sb):
-        d = Path(entry)
-        if not d.is_dir():
-            continue
-        info = _dir_import_info(d)
-        if wanted and (
-            normalize_target_name(d.name) == wanted
-            or normalize_target_name(str(info.get("target") or "")) == wanted
-        ):
-            return d
-    raise UserHandledError(
-        f"'{what}' is neither a folder nor a known import label (see 'sb import --list')."
+    dataset_citation = resolve_dataset_citation(
+        channels,
+        target_name=target_name,
+        prompt_user=True,
     )
+
+    original_map = {ch.channel: ch.source.name for ch in channels}
+    copy_channels_to_target(channels, target_dir, attrsess=dataset_citation or None)
+
+    view = ProcessingView.for_console("Import", console)
+    with view, Processing(sb) as proc:
+        proc.run_import(
+            target_dir,
+            force=force,
+            channels_override=(channels, original_map),
+            dataset_citation=dataset_citation,
+            source_dir=str(source_dir),
+        )
+        view.finish()
+
+
+def _import_from_url(sb: Starbash, url: str, *, force: bool) -> None:
+    """Download ``<url>/export.zip`` into the ``processed`` repo and process it."""
+    processed_root = _processed_repo_root(sb)
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        zip_path = Path(tmp_dir) / "export.zip"
+        download_export_zip(url, zip_path)
+        target_dir, _target_name, _fits_files = extract_export_zip(zip_path, processed_root)
+
+    view = ProcessingView.for_console("Import", console)
+    with view, Processing(sb) as proc:
+        proc.run_import(
+            target_dir,
+            force=force,
+            source_url=url,
+            prompt_attribution=False,
+        )
+        view.finish()
 
 
 @app.callback(invoke_without_command=True)
 def import_callback(
-    path: Annotated[
-        str | None,
-        typer.Argument(
-            help="Folder of pre-stacked FITS, or an import label from 'sb import --list'."
+    dir: Annotated[
+        Path | None,
+        typer.Option(
+            "--dir",
+            help="Folder of pre-stacked FITS files to copy and import into your processed repository.",
         ),
     ] = None,
-    list_imports: Annotated[
-        bool,
+    url: Annotated[
+        str | None,
         typer.Option(
-            "--list",
-            help="List the folders previously imported, without importing anything.",
+            "--url",
+            help="Published Starbash target URL (fetches <url>/export.zip) to import locally.",
         ),
-    ] = False,
+    ] = None,
     force: Annotated[
         bool,
         typer.Option("--force", help="Regenerate outputs even when they are unchanged."),
     ] = False,
 ) -> None:
-    """Import a folder of pre-stacked FITS and run the initial auto-processing pipeline.
-
-    Re-running on a folder that already has a .starbash directory reprocesses it
-    (doit skips whatever is already up to date).
-    """
-    if list_imports:
-        _list_imports()
-        return
-
+    """Import pre-stacked FITS from --dir or an exported target from --url."""
     with Starbash("import") as sb:
-        if not path:
+        if (dir is None and url is None) or (dir is not None and url is not None):
             raise UserHandledError(
-                "sb import needs a folder or a label, or --list (see 'sb import --help')."
+                "sb import requires exactly one of --dir <dirname> or --url <url> "
+                "(see 'sb import --help')."
             )
-
-        target = _resolve_import_arg(sb, path)
-        _register_import_dir(sb, target)
-
-        view = ProcessingView.for_console("Import", console)
-        with view, Processing(sb) as proc:
-            proc.run_import(target, force=force)
-            view.finish()
-
-
-def _list_imports() -> None:
-    """Print the folders previously imported with 'sb import'."""
-    with Starbash("import.list") as sb:
-        dirs = _registry_dirs(sb)
-        if not dirs:
-            console.print(
-                "[cyan]No imported targets yet. Use 'sb import <folder-of-stacked-fits>'.[/cyan]"
-            )
-            return
-
-        table = Table(title="Imported targets")
-        table.add_column("Target", style=TABLE_HEADER_STYLE)
-        table.add_column("Source folder", style=TABLE_VALUE_STYLE)
-        table.add_column("Channels", style=TABLE_COLUMN_STYLE)
-        for entry in dirs:
-            d = Path(entry)
-            if not d.is_dir():
-                table.add_row("[red]missing[/red]", entry, "")
-                continue
-            info = _dir_import_info(d)
-            target = str(info.get("target") or d.name)
-            channels = ", ".join(str(v) for v in (info.get("channels") or {}).values())
-            table.add_row(target, str(d), channels)
-        console.print(table)
+        if dir is not None:
+            _import_from_dir(sb, dir, force=force)
+        elif url is not None:
+            _import_from_url(sb, url, force=force)

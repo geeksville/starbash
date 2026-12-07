@@ -65,6 +65,10 @@ def complete_column(incomplete: str, column_name: str) -> Generator[tuple[str, s
     with Starbash("repo.complete.column", stderr_logging=True) as sb:
         c = get_column(sb, column_name)
 
+        if column_name == Database.OBJECT_KEY:
+            for name in sb.imported_target_names():
+                c.setdefault(name, 1)
+
         for item, count in c.items():
             if item.lower().startswith(incomplete.lower()):
                 yield (item, f"{count} sessions")

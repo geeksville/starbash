@@ -79,9 +79,16 @@ finishes.
 
 Starbash publishes generated files from the local site directory, including:
 
-- target pages;
+- target pages (including Processing & Dataset attribution and re-import instructions when `fat = true`);
+- per-target `targets/<slug>/export.zip` archives containing `.starbash/*.toml` (plus base `stacked*.fits` files when `[export].fat = true` in `about.toml`);
 - generated charts;
 - target hero or thumbnail images
+
+Visitors can re-import and reprocess any fat-exported target locally with:
+
+```text
+sb import --url https://YOUR-GITHUB-USERNAME.github.io/starbash-public/targets/TARGET-SLUG/
+```
 
 ## Sign in again
 

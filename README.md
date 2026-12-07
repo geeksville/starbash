@@ -238,6 +238,8 @@ preview instructions, authentication, and troubleshooting.
 ### User Preferences
 - `sb user name "Your Name"` - Set name for attribution in generated images
 - `sb user email "foo@example.com"` - Set email for attribution in generated images
+- `sb user website "https://example.com"` - Set website URL for attribution (defaults to your GitHub Pages target URL if unset)
+- `sb user license "CC-BY-4.0"` - Set default license for attribution in generated images
 - `sb user analytics <on|off>` - Turn analytics collection on/off
 - `sb user setup` - Configure starbash via a brief guided process
 
@@ -259,8 +261,10 @@ preview instructions, authentication, and troubleshooting.
 
 ### Export & Processing
 - `sb process siril [--run] SESSIONNUM DESTDIR` - Generate Siril directory tree and optionally run Siril GUI.
-- `sb process auto [SESSIONNUM]` - Automatic processing.  If session # is specified, process only that session; otherwise all selected sessions will be processed.
+- `sb process auto [SESSIONNUM]` - Automatic processing (including imported targets).  If session # is specified, process only that session; otherwise all selected sessions will be processed.
 - `sb process masters` - Generate master flats, darks, and biases from available raw frames in the current selection.
+- `sb import --dir <dirname> [--force]` - Copy pre-stacked FITS files from a local folder into your processed repository and run post-stack processing.
+- `sb import --url <url> [--force]` - Download `export.zip` from a published Starbash target (when exported with `fat = true`), unpack it into your processed repository, and run post-stack processing.
 
 ## Credits
 * Various reddit users who submitted anonymous crash reports from alpha 1

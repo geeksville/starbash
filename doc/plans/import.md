@@ -424,58 +424,237 @@ sb import --list
 - **GUI** for import/export.
 - Recipe changes, `selection`/`reindex`/DB changes, master handling.
 
-# plan: import stage 2 (I2)
+# Plan: import stage 2 (I2) — export, attribution, and unified import model
 
-main goals of this plan:
-* add export support (by generating zip files in the published github repo)
-* respecting attribution - by importing attribution data and marking generated fits/jpg/html with attribution info
-* cleanup import model - by making 'import --dir xxx' or 'import --url xxx' required usage
-* populate [processing.citation]  in about.toml instead of main.toml
+**Status:** Approved / finalized 2026-12-07 (all §12.7 design questions answered; ready for implementation).
 
-more details follow - try to reword this i2 plan to be through and call out questions that should be answered before implementation. during implementation it is important to update  documentation on usage and document the toml schema of the files in .starbash target dirs.
+## 12.1 Goal / summary
 
-## add export support
+Stage 2 completes the sharing and attribution loop around processed targets:
 
-we now want to add export support.  when publishing to github (or any other eventual publish target) - we generate a directory of markdown/html/jpg files for each target.  we now want to add a 'export.zip' file in that directory.
+1. **Unified import model (`processed` repo + `--dir` / `--url`).** Imported targets are copied/unpacked into the configured `processed` repository (`<processed_repo>/<target>/`) rather than mutating an external folder and maintaining a separate `[imports].dirs` registry in user preferences. `about.toml` records `imported = true` (and `main.toml` records `[imported]` metadata), so imported targets are first-class processed targets that work uniformly with `sb select target`, `sb process auto`, the GUI Targets/Process pages, and `sb publish github`. `sb import` requires either `--dir <dirname>` or `--url <url>` (no bare positional form and no `--list`).
+2. **Export support (`export.zip`).** Publishing (`sb publish github` / `sb publish github rewrite`) generates an `export.zip` per target containing the `.starbash/*.toml` config files and — when `[export].fat = true` in `about.toml` — the base `stacked*.fits` files needed to reprocess the target via `sb import --url <url>`.
+3. **Attribution (`[processing.citation]`, `[sessions.citation]`, FITS headers, JPEG EXIF, Markdown).** Move `[processing.citation]` from `main.toml` to `about.toml` (CFF 1.2.0 format); add `sb user website` and `sb user license`; record dataset collector attribution in `[sessions.citation]` (`sessions.toml`); stamp `ATTRSESS` onto stacked FITS files and `ATTRPROC` / EXIF `UserComment` onto terminal output files (`.jpg` and terminal FITS); render processing & dataset attribution and re-import instructions on published target pages.
+4. **Documentation & schema specification.** Update CLI/publishing/recipe user docs and document the `.starbash/` TOML schema (`main.toml`, `about.toml`, `sessions.toml`, `run-log.toml`).
 
-some exports are 'fat' - containing all fits files from the processed target (enough so that someone who had this zip file could reprocess if necessary).  non fat exports only have the .starbash dir.  propose how to control this via a bool.  perhaps: in about.toml add an [export] node.  with a bool 'fat'.  if populated and true, do fat exports for this target.  
+---
 
-when importing targets and generating about.toml default fat as true.  otherwise default false
+## 12.2 Cleanup import model (uniform `processed` repo + `--dir` / `--url`)
 
-that zip file should contain at least:
-* .starbash - a directory of our toml config files for that target
+### Why unify into the `processed` repo
 
-if fat it should also contain:
-* all the fits files from that processed target dir
+In I1 (`doc/plans/import.md` §§4 D1/D6), imported targets lived in arbitrary directories listed in `user_repo` (`[imports].dirs`). Because `ProcessedTarget.discover()`, `GitHubPublisher._targets()`, and `starbash.ui.qt.services.load_targets()` only scan the `processed` repo, imported targets were invisible to `sb publish github`, `sb process auto`, `sb select target`, and the GUI Targets page.
 
-## respect attribution
+Creating imported targets directly inside `<processed_repo>/<target>/` solves this cleanly:
+- **No `[imports].dirs` registry** in user preferences (remove `[imports]` tracking from `commands/imports.py`).
+- **Uniform discovery & selection:** `sb select target <NAME>` (plus autocompletion), `sb process auto`, GUI Targets/Process pages, and `sb publish github` all discover imported targets in the `processed` repo automatically.
+- **Target identity marker:** `about.toml` records `imported = true` (preserved across regenerations) alongside `[imported]` in `main.toml` so Starbash knows the target originated as an import.
+- **Name collision disambiguation:** When `sb import --dir` or `sb import --url` creates a new imported target whose normalized name `<NAME>` already exists in `<processed_repo>/`, automatically disambiguate to `<NAME>_import1`, `<NAME>_import2`, etc. (picking the lowest unused integer suffix; updating `target.id` / `[imported].target` accordingly so `sb select target <NAME>_import1` works).
+- **Source folders stay untouched:** `sb import --dir` **copies** the selected channel files into `<processed_repo>/<target>/stacked_<CH>.fits` instead of renaming files in place in the user's folder.
 
-* when publishing to github have the templates include pretty markdown for processing and dataset attribution - with links if possible
+### CLI surface (`sb import`)
 
-### processing attribution
+Remove the positional argument and `--list` option from I1. Require either `--dir` or `--url` (mutually exclusive — passing neither or both raises `UserHandledError`):
 
-* when processing generate [processing.citation] in about.toml (not in main.toml - that was a mistake) based on the configured user info see @/doc/toml/example/processed-repo/example-ngc281.toml for example and link to the standards doc
-* add 'sb user website/licence' commands (similar to sb user email) to allow populating those user settings.  use this info in the processing citation
-* if the user has not set a website url, default to using the github publish url (if configured) would be used for that particular target. example: [dhttps://geeksville.github.io/starbash-public/targets/ic-1318b](https://geeksville.github.io/starbash-public/targets/ic-1318b/)
-* late in the processing for a target add a 'add attribution' operation that iterates through all fits and jpg files in the processed directory and adds ATTRPROC metadata.
+```
+sb import --dir <dirname> [--force]
+sb import --url <url> [--force]
+```
 
-### dataset attribution
+- **`sb import --dir <dirname>`:**
+  1. Verify a `processed` repo exists (`sb.repo_manager.get_repo_by_kind("processed")`; fail with `UserHandledError` and hint to run `sb user setup` or `sb repo add --processed` if missing).
+  2. Scan `<dirname>` with `detect_channels()` (without modifying `<dirname>`).
+  3. Compute base target name from `normalize_target_name(OBJECT or dirname.name or "import")`; if `<processed_repo>/<name>` already exists, disambiguate to `<name>_import1`, `<name>_import2`, etc.
+  4. Resolve dataset attribution (§12.4.2) from the input FITS headers (`ATTRSESS`, `OBSERVER`, `AUTHOR`), or prompt the user interactively (`name`, `email`, `website`, `license`) if none is found.
+  5. Copy channel files into `<processed_repo>/<target>/stacked_<CH>.fits` and stamp `ATTRSESS` if dataset attribution is present.
+  6. Write `[imported]` in `.starbash/main.toml` (`source_dir`, `target`, `channels`) and `[about] imported = true` + `[export] fat = true` in `.starbash/about.toml`.
+  7. Run the post-stack pipeline (`Processing.run_import()`).
 
-we also want to credit whoever collected the raw images.
+- **`sb import --url <url>`:**
+  1. Normalize `<url>`: strip trailing `/`; if it does not already end with `.zip`, fetch `<url>/export.zip` via HTTP GET (`requests.get` with `User-Agent: starbash` and bounded timeout; clear `UserHandledError` on HTTP/network failure).
+  2. Inspect the zip safely (rejecting path traversal / `..` / absolute paths) and require `.starbash/main.toml` plus at least one `.fit`/`.fits` file. If no FITS files are present (non-fat export), fail cleanly with a `UserHandledError` explaining that this export only contains configuration and cannot be reprocessed.
+  3. Determine base target name from `about.toml` (`[about].target.id`) / `main.toml` (`[imported].target`) / URL slug, normalized via `normalize_target_name()`, disambiguating to `<name>_import1`, ... if `<processed_repo>/<name>` already exists.
+  4. Unpack `.starbash/*.toml` and the FITS files into `<processed_repo>/<target>/`.
+  5. Record `source_url = <url>` in `[imported]` (`main.toml`) and ensure `[about] imported = true` + `[export] fat = true` in `about.toml`.
+  6. Preserve `[sessions.citation]` from the unpacked `sessions.toml` (falling back to `ATTRSESS` / `OBSERVER` / `AUTHOR` in the unpacked FITS headers, or prompting only if still missing), then run `Processing.run_import()`.
 
-* in the case of stacks generated locally by stack_* workflows - the attribution is the configured local user. add this data to [sessions.citation] in sessions.toml per the example provided.  also add this data to the stacked fits files as a ATTRSESS header.
-* in the dase of fits files that came in via 'import --dir/--url' try to look for metadata in the fits headers on any of the input files. if not found prompt the user to enter it (if the user provides an empty entry for a field don't populate it).  add this data to [sessions.citation] in sessions.toml per the example provided.
+### Reprocessing imported targets (`sb process auto` / GUI / `sb select target`)
 
-### new metadata
+- `Processing.run_all_stages()` discovers imported targets in the `processed` repo (directories containing `.starbash/main.toml` + `.starbash/about.toml` where `about.imported == true` or `main.imported` exists), filtered by `self.sb.selection` (e.g. `sb select target <name>`).
+- `sb select target <TAB>` autocompletion and `sb info target` include imported targets alongside DB targets.
+- When `sb process auto` processes a selected imported target, it invokes `run_import()` (using the target's existing `.starbash/main.toml` `[imported]` channels, `sessions.toml` `[sessions.citation]`, and `about.toml` `[export].fat` / `imported = true`), so GUI stage/parameter edits and `sb process auto` reprocess imported targets seamlessly.
 
-ATTRSESS and ATTRPROC is the packed json representation of [sessions.citation] and [processing.citation].  added as fits headers whenever possible.  
+---
 
-for jpg files we add a single JSON UserComment exif header.  that json should be approximately { starbash = { version = x }, attribution = { session = ATTRSESS, processing = ATTRPROC }}
+## 12.3 Export support (`export.zip` & `[export].fat`)
 
-## cleanup import model
+### `about.toml` `[export]` and `imported` fields
 
-we currently treat 'imported' targets as kinda different from targets based on locally stacked data.  can we treat them more uniformly?  ie: during the initial import create a new directory in the processed repo.  that would allow imported targets to be reprocessed/published via our existing user flows.  no need for a special persisted list of imported targets.  thoughts on this?
+```toml
+[about]
+imported = false   # true when created via `sb import --dir/--url`
+...
 
-also i think we should change 'sb import <dirname>':
-* to 'sb import --dir <dirname>'.  this version of import looks in the specified dir for fits files for an import
-* 'sb import --url xxx' tries to do an http get of xxx/export.zip (ie to fetch an exported target from someone else).  the contents of that zio (if it is fat) can be used to create a new imported target on the local machine.  btw when generating the github markdown for a 'fat' target include pretty verbage saying approximately 'you can reprocess this target as you wish by running 'starbash import --url xxx'
+[export]
+fat = false        # default true for imported targets, false for locally stacked targets
+```
+
+- **Preservation across runs:** `about.toml` and `main.toml` are treated as a persistent pair. `ProcessedTarget._generate_report()` reads existing `[export].fat` and `[about].imported` from `about.toml` (and checks `[imported]` in `main.toml` as fallback) so user edits to `fat` and `imported` survive every subsequent processing run.
+
+### Zip generation during publishing
+
+In `GitHubPublisher.publish()` (`src/starbash/publish/github.py`), generate `targets/<slug>/export.zip` for every target:
+
+- **URL layout:** Written to `site/targets/<slug>/export.zip` so with Jekyll `permalink: pretty`, the target page `https://<owner>.github.io/starbash-public/targets/<slug>/` directly hosts `export.zip` at `<target_url>/export.zip` (matching `sb import --url <target_url>`).
+- **Config files included:** `.starbash/main.toml`, `.starbash/about.toml`, and `.starbash/sessions.toml` only (excluding `starbash.log`, `run-log.toml`, and any other non-TOML runtime files).
+- **When `[export].fat = true`:** also include only the base FITS files needed for reprocessing from scratch (`stacked*.fits` / `stacked*.fit` in the target root — excluding derived intermediate/output FITS such as `crop_*`, `bk_*`, `bx_*`, `nx_*`, `SHO.fits`, `HOO.fits`, `starless_*`, `starmask_*`, `hms_*`, `merged_*`). This keeps `export.zip` as compact as possible while still supporting full reprocessing via `sb import --url`.
+- `collect_site_files()` picks up `targets/<slug>/export.zip` automatically for GitHub upload.
+
+---
+
+## 12.4 Respecting attribution
+
+### 12.4.1 Processing attribution (`about.toml` `[processing.citation]`)
+
+- **Move out of `main.toml`:** Remove `[processing.citation]` from `src/starbash/templates/target/processed/main.toml` (and update `doc/design/processed-toml.md`).
+- **Generate in `about.toml`:** Populate `[processing.citation]` inside `ProcessedTarget._generate_report()` (`about.toml`) using [Citation File Format (CFF) 1.2.0](https://github.com/citation-file-format/citation-file-format/blob/main/schema-guide.md) fields, matching `doc/toml/example/processed-repo/example-ngc281.toml`:
+  ```toml
+  [processing.citation]
+  message = "If you use this image please cite it below."
+  cff-version = "1.2.0"
+  title = "<target id / title>"
+  version = "<starbash version>"
+  date-released = "<YYYY-MM-DD>"
+  url = "<user.website or GitHub Pages target URL>"
+  license = "<user.license>"
+
+  [processing.citation.contact]
+  email = "<user.email>"
+
+  [[processing.citation.authors]]
+  family-names = "..."
+  given-names = "..."
+  ```
+  (Empty/unset fields are omitted rather than written as blank strings.)
+- **New user settings & CLI commands (`src/starbash/commands/user.py`):**
+  - `sb user website <url>` → writes `user.website` to `user_repo`.
+  - `sb user license <license>` → writes `user.license` to `user_repo` (matching existing commented `# license = ...` in `src/starbash/templates/userconfig.toml`; use `license` only).
+  - Surface `website` and `license` (optional / skippable) in `sb user setup`, `sb info`, and GUI Settings (`SettingsPage`) / Setup Wizard (`YouPage`).
+- **Default `url` fallback:** When `user.website` is unset, check `GitHubCredentialStore().load()` (offline read of stored `credential.login`). If a GitHub login is present, default `url` to:
+  `https://<login>.github.io/starbash-public/targets/<slug>/`
+  (matching `pages_url_for(login)` + `slugify(target_name)`). If neither `user.website` nor a saved GitHub login is configured, omit `url`.
+
+### 12.4.2 Dataset attribution (`sessions.toml` `[sessions.citation]`)
+
+Credit whoever captured the raw data, using the same CFF 1.2.0 schema under each `[[sessions]]` entry (`[sessions.citation]`):
+
+- **Locally stacked workflows (`stack_*`):**
+  - Dataset author is the configured local user (`user.name`, `user.email`, `user.website`, `user.license`).
+  - Written into `[sessions.citation]` in `sessions.toml` and stamped onto the stacked FITS files (`stacked*.fits`) as `ATTRSESS` (single CFF object).
+- **Imported targets (`sb import --dir` / `sb import --url`):**
+  1. If `sessions.toml` already carries `[sessions.citation]` (reprocess or `--url` import), keep it.
+  2. Otherwise check input FITS headers for `ATTRSESS` (JSON CFF) first, then standard keys (`OBSERVER`, `AUTHOR`).
+  3. If no dataset attribution is found in the FITS headers, prompt via `get_interaction().text(...)` for `name`, `email`, `website`, and `license` (blank entries are omitted; non-interactive/auto-accept skips cleanly without failing).
+  4. Persist into `synthetic_sessions` → `[sessions.citation]` in `sessions.toml`.
+
+### 12.4.3 FITS headers (`ATTRSESS`, `ATTRPROC`) and JPEG EXIF (`UserComment`)
+
+- **Packed JSON format:** `json.dumps(citation, separators=(",", ":"), ensure_ascii=True)`.
+- **Single-object `ATTRSESS`:** Always use a single CFF JSON object for `ATTRSESS` (even across multi-session targets, assuming one dataset attribution per target).
+- **FITS headers (`astropy.io.fits`):**
+  - `ATTRSESS`: packed JSON of `[sessions.citation]`, stamped on stacked FITS files (`stacked*.fits`) at stack/import time. (Astropy automatically emits FITS `CONTINUE` cards when values exceed 68 chars and reads them back as one string.)
+  - `ATTRPROC`: packed JSON of `[processing.citation]`.
+- **JPEG EXIF (`Pillow`, `PIL.Image` + `ExifTags`):**
+  - Add `pillow` as a direct dependency in `pyproject.toml` (already installed transitively).
+  - Write `b"ASCII\x00\x00\x00" + json_bytes` (or `UNICODE\x00` UTF-16BE if non-ASCII) into `ExifTags.IFD.Exif` / `ExifTags.Base.UserComment` with:
+    ```json
+    {
+      "starbash": { "version": "<starbash_version>" },
+      "attribution": {
+        "session": { ... },
+        "processing": { ... }
+      }
+    }
+    ```
+- **Terminal-output stamping (preserving `doit` incremental builds):**
+  - After tasks complete for a target, determine the **terminal** processed outputs (output files in the target dir that are **not** `file_dep` inputs of any task in the target's graph — i.e. `.jpg` files and final FITS such as `merged_*.fits`, `broadband.fits`, `SHO.fits`/`HOO.fits` when not further consumed, or any standalone terminal FITS).
+  - Stamp `ATTRPROC` (and `ATTRSESS` if not already set) onto terminal FITS files, and write the EXIF `UserComment` JSON onto `.jpg` files. Because intermediate/consumed FITS files (`stacked_*.fits`, `crop_*.fits`, `bk_*.fits`, etc.) are not mutated post-task, `doit` never falsely invalidates downstream `file_dep` checksums on the next run.
+
+### 12.4.4 Published GitHub Pages Markdown (`target.md.jinja`)
+
+Update `GitHubPublisher.publish()` and `src/starbash/templates/report/target.md.jinja`:
+- Render **Processing Attribution** (author(s), clickable website link, license, Starbash credit) from `about.toml` `[processing.citation]`.
+- Render **Dataset Attribution** (collector author(s), clickable website link, license) from `sessions.toml` `[sessions.citation]` (omitted cleanly if unpopulated).
+- Link to `export.zip` (at `export.zip` relative to the target page URL `/targets/<slug>/`), and when `[export].fat = true`, include a pretty reprocess callout:
+  > You can reprocess this target as you wish by running:
+  > ```
+  > starbash import --url <target_page_url>
+  > ```
+
+---
+
+## 12.5 Documentation & TOML schema deliverables
+
+- **`.starbash/` TOML schema reference:** Create `doc/toml/processed-target.md` (and link from `doc/toml/guide.md` and `doc/design/processed-toml.md`) documenting every file in `<target>/.starbash/`:
+  - `main.toml` (`[repo]`, `[[stages]]`, `[[stages.overrides]]`, `[imported]`)
+  - `about.toml` (`[about]` incl. `imported`, `target.*`, `[export]`, `[processing.citation]`)
+  - `sessions.toml` (`[[sessions]]`, `[sessions.metadata]`, `[sessions.equipment]`, `[[sessions.frames]]`, `[sessions.masters.*]`, `[sessions.citation]`)
+  - `run-log.toml` (`[run]`, `[[run.stage]]`, `[[run.stage.task]]`)
+- **Example updates:** Sync `doc/toml/example/processed-repo/example-ngc281.toml` (documenting `[export]`, `[sessions.citation]`, `[processing.citation]` in `about.toml`).
+- **Usage docs:** Update `doc/toml/guide.md`, `doc/publish/github.md`, and `README.md` with `sb import --dir`, `sb import --url`, `sb user website`, `sb user license`, `export.zip`, and attribution metadata.
+
+---
+
+## 12.6 Phased implementation sequence
+
+1. **Citation & metadata module (`src/starbash/citation.py` + `src/starbash/fits.py`):** CFF 1.2.0 builders, FITS `ATTRSESS`/`ATTRPROC` read/write, JPEG EXIF `UserComment` read/write, `pyproject.toml` (`pillow` direct dep).
+2. **User settings (`sb user website` / `sb user license`):** CLI commands, `sb user setup`, `sb info`, GUI `SettingsPage` / `YouPage`.
+3. **Target metadata & attribution pipeline (`ProcessedTarget`, `Processing`, `recipes/osc.py`):** move `[processing.citation]` to `about.toml`, preserve `[export].fat` & `about.imported`, populate `[sessions.citation]`, stamp `ATTRSESS` on stacked FITS and `ATTRPROC`/EXIF `UserComment` on terminal outputs.
+4. **Unified import (`--dir` / `--url` into `processed` repo + `sb process auto` / `sb select target`):** update `importing.py`, `processing.py`, `commands/imports.py`, `commands/select.py`, `commands/info.py`; drop `[imports].dirs` registry; disambiguate colliding target names (`<name>_import1`, ...); add HTTP fetch + safe zip extraction + attribution prompt.
+5. **Publisher & templates (`GitHubPublisher`, `target.md.jinja`):** build `targets/<slug>/export.zip` (TOMLs + `stacked*.fits` when `fat = true`), render attribution blocks + `starbash import --url` instructions.
+6. **Docs & schema + verification:** write `doc/toml/processed-target.md`, update `doc/design/processed-toml.md`, `doc/toml/guide.md`, `doc/publish/github.md`, `doc/toml/example/processed-repo/example-ngc281.toml`, and `README.md`; add unit tests for every component; run `just lint` + `poetry run pytest`.
+
+---
+
+## 12.7 Resolved design decisions (2026-12-07)
+
+### Q1. Unified import & reprocessing behavior
+- **Q1a:** Once imported targets live in `<processed_repo>/<target>/`, should `sb process auto` (and the GUI *Process* button) also discover and reprocess targets that have `[imported]` in `.starbash/main.toml` (respecting `sb select target`)?
+  - *Answer:* yes.  also the 'sb select target NAME' should work for those targets.  when importing a target if the name clashes with an existing target name change it to use NAME_importN or somesuch
+- **Q1b:** Confirm removing the bare positional `sb import <dir>` form and requiring `--dir <dirname>` or `--url <url>`. Should `sb import --list` be removed (since targets now live in the `processed` repo) or kept to list `[imported]` targets?
+  - *Answer:* yes remove both of those.  no need to keep [imported] in settings.  but good point: in about.toml add a imported=true flag so we can know that this target started as an import
+- **Q1c:** If `<processed_repo>/<target>` already exists when running `sb import --dir` or `sb import --url`, should Starbash error unless `--force` is passed (or treat `--dir` on an existing target as a reprocess)?
+  - *Answer:* see above - change the name of the new import slightly to disambiguate
+
+### Q2. Export (`export.zip` & `[export].fat`)
+- **Q2a:** `about.toml` is currently regenerated on every processing run by `ProcessedTarget._generate_report()`. Should `_generate_report()` preserve an existing `[export].fat` setting in `about.toml` (defaulting to `true` for imported targets and `false` otherwise), or should `fat` live in `main.toml` (where user edits already persist)?
+  - *Answer:* yes it should be preserved.  conceptually about.toml and main.toml are quite similar and should be treated as a pair.  
+- **Q2b:** For a **fat** export, should `export.zip` include *all* `*.fit`/`*.fits` files in `<processed_repo>/<target>/` (e.g. `stacked_*.fits`, `crop_*.fits`, `bk_*.fits`, `SHO.fits`, `starless_*.fits`, `merged_*`) or only the base `stacked*.fits` files needed to reprocess from scratch? *(Note: GitHub enforces a **100 MB max blob/file size**; bundling all intermediate/final FITS files in one `export.zip` can easily exceed 100 MB and fail `sb publish github`.)*
+  - *Answer:* only those needed for reprocessing
+- **Q2c:** Should `.starbash/` inside `export.zip` exclude `starbash.log` and `run-log.toml` (keeping only `main.toml`, `about.toml`, and `sessions.toml`) so local logs/paths are not leaked?
+  - *Answer:* yes only keep the toml files in the zip
+- **Q2d:** Where in the published site should `export.zip` live? Putting it at `targets/<slug>/export.zip` (matching Jekyll's pretty-permalink target URL `https://<user>.github.io/starbash-public/targets/<slug>/`) makes `<url>/export.zip` match the user-facing page URL directly (versus `assets/targets/<slug>/export.zip`). Which URL layout do you prefer?
+  - *Answer:* whichever you prefer
+
+### Q3. User settings & citation schema
+- **Q3a:** `templates/userconfig.toml` uses `license` (American spelling), while the draft notes mentioned `sb user website/licence`. Should the command and config key be `sb user license` / `user.license` (with `licence` optionally accepted as a hidden alias)?
+  - *Answer:* use only license
+- **Q3b:** Should `sb user setup`, `sb info`, and the GUI Settings / Setup Wizard also prompt for / display `website` and `license`?
+  - *Answer:* yes - but allow user to skip if they dont want to specify
+- **Q3c:** When `user.website` is unset, is reading `GitHubCredentialStore().load().login` (offline, no API call) to synthesize `https://<login>.github.io/starbash-public/targets/<slug>/` acceptable? (And omit `url` when neither `user.website` nor a saved GitHub login is configured?)
+  - *Answer:* yes
+- **Q3d:** For CFF `authors`, how should a single `user.name` string be mapped (e.g., split `"First Last"` into `given-names` / `family-names` and fall back to `{ name = "..." }` for single/multi-part names), and what default `title` / `message` values do you want?
+  - *Answer:* whatever you prefer
+
+### Q4. Attribution stamping & `doit` rebuild semantics
+- **Q4a:** `doit` tracks `file_dep` mtime/MD5 in `doit.db`. If a late "add attribution" step modifies every `.fits` file in `<processed_repo>/<target>/` *after* downstream tasks consumed them, `doit` will see those `file_dep` files as dirty on the next run and re-run the entire pipeline from `crop` onward. Two clean options avoid that:
+  1. Stamp `ATTRSESS` onto `stacked*.fits` at stack/import time (before `crop`), and stamp `ATTRPROC` (and EXIF `UserComment`) inside `doit_post_process` as each task produces a `processed` `.fits`/`.jpg` (before `doit` snapshots target metadata); **or**
+  2. Stamp `ATTRPROC` / EXIF only on terminal/non-dep outputs (`.jpg` and final `merged_*` / `broadband` / `SHO` / `HOO` FITS not consumed by another task).
+  Which approach do you prefer?
+  - *Answer:* only on terminal outputs
+- **Q4b:** If a locally stacked target has multiple sessions (or future mixed contributors), should `ATTRSESS` be a single CFF object when all sessions share the same citation and a JSON array of objects when distinct citations exist (or always a list)?
+  - *Answer:* always use just a single object - if there are multiple sessions (for now) assume a max of one attribution needed
+- **Q4c:** When `sb import` finds no dataset attribution in input FITS headers, which fields should it prompt the user for (`name`, `email`, `website`, `license`)?
+  - *Answer:* all of thosens
+
+

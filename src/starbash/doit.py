@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import glob
 import logging
+import os
 import re
 import shutil
 from collections import OrderedDict
@@ -22,7 +23,7 @@ from starbash import InputDef, events
 from starbash.database import ImageRow
 from starbash.doit_types import TaskDict
 from starbash.exception import FilesystemUnavailableError, UserHandledError
-from starbash.fits import resolve_fits_variant
+from starbash.fits import canonical_fits_path, resolve_fits_variant
 from starbash.os import symlink_or_copy
 from starbash.paths import get_user_cache_dir
 from starbash.tool.base import Tool
@@ -393,6 +394,145 @@ def perhaps_merge_to(fi: FileInfo) -> None:
             merge_to(merge, fi)
 
 
+def _stamp_task_attribution(task: Task, meta: dict[str, Any]) -> None:
+    """Stamp ``ATTRSESS`` on stacked FITS and ``ATTRPROC`` / EXIF on terminal outputs.
+
+    Terminal outputs (``.jpg`` files and processed FITS files not marked as
+    non-terminal) get ``ATTRPROC`` / EXIF ``UserComment`` right after the tool
+    produces them, before doit records target state. Intermediate FITS that
+    downstream tasks list in ``file_dep`` are left untouched for ``ATTRPROC``,
+    preserving incremental builds (doc/plans/import.md §12.4.3 / Q4a).
+    """
+    if meta.get("is_master"):
+        return
+
+    context = meta.get("context") or {}
+    stage = meta.get("stage") or {}
+    stage_name = str(stage.get("name") or "") if hasattr(stage, "get") else ""
+    processing = meta.get("processing")
+    pt = meta.get("processed_target")
+    sb = getattr(processing, "sb", None)
+    if sb is None:
+        return
+
+    target_dir: Path | None = None
+    final_out = context.get("final_output") or context.get("output")
+    base = getattr(final_out, "base", None)
+    if base:
+        target_dir = Path(str(base))
+
+    # Build/obtain dataset (session) citation and processing citation.
+    from starbash.citation import (
+        ATTRSESS_KEY,
+        build_user_citation,
+        read_fits_citation,
+        write_fits_attribution,
+        write_jpeg_user_comment,
+    )
+
+    target_label = str(context.get("target") or (pt.name.name if pt is not None else "") or "")
+    # Prefer the display OBJECT name from about.toml if already written, else target_label
+    about_target_id: str | None = None
+    if pt is not None and getattr(pt, "about_config", None) is not None:
+        raw_target = pt.about_config.get("target") or {}
+        if isinstance(raw_target, dict) and raw_target.get("id") not in (
+            None,
+            "",
+            "N/A",
+            "$target",
+        ):
+            about_target_id = str(raw_target["id"])
+    title = about_target_id or target_label or None
+
+    user_repo = getattr(sb, "user_repo", None)
+    attrproc = (
+        build_user_citation(
+            user_repo,
+            target_name=title,
+            title=title,
+            message="If you use this image, please cite it using these metadata.",
+        )
+        if user_repo is not None
+        else {}
+    )
+
+    attrsess: dict[str, Any] = {}
+    if pt is not None and getattr(pt, "sessions_config", None) is not None:
+        for sess in pt.sessions_config.get("sessions", []) or []:
+            cit = sess.get("citation") if isinstance(sess, dict) else None
+            if isinstance(cit, dict) and cit:
+                attrsess = {str(k): v for k, v in cit.items()}
+                break
+    if not attrsess and processing is not None:
+        for sess in getattr(processing, "sessions", None) or []:
+            cit = sess.get("citation") if isinstance(sess, dict) else None
+            if isinstance(cit, dict) and cit:
+                attrsess = {str(k): v for k, v in cit.items()}
+                break
+    if not attrsess and not meta.get("is_imported") and target_dir is not None:
+        # Try reading ATTRSESS from any existing stacked*.fits in the target dir
+        for stacked in sorted(target_dir.glob("stacked*.fit*")):
+            try:
+                attrsess = read_fits_citation(stacked, ATTRSESS_KEY)
+            except Exception:
+                attrsess = {}
+            if attrsess:
+                break
+    if not attrsess and user_repo is not None and not meta.get("is_imported"):
+        # Local stack fallback: local user is the dataset collector.
+        is_imported_target = (
+            bool(pt.import_info()) if pt is not None and hasattr(pt, "import_info") else False
+        )
+        if not is_imported_target:
+            attrsess = build_user_citation(
+                user_repo,
+                target_name=title,
+                title=title,
+                message="If you use this dataset, please cite it using these metadata.",
+                include_version=False,
+            )
+
+    targets = [Path(str(t)) for t in (getattr(task, "targets", None) or [])]
+    is_stack_stage = stage_name.startswith("stack_")
+    is_terminal_task = bool(meta.get("is_terminal_output", False))
+    terminal_targets = meta.get("terminal_targets")
+
+    for out_path in targets:
+        resolved = resolve_fits_variant(out_path)
+        if not resolved.exists():
+            continue
+        suffix = resolved.suffix.lower()
+        is_terminal_file = (
+            canonical_fits_path(os.path.realpath(str(resolved))) in terminal_targets
+            if isinstance(terminal_targets, set)
+            else is_terminal_task
+        )
+        if suffix in (".fit", ".fits"):
+            if is_stack_stage and attrsess:
+                try:
+                    write_fits_attribution(resolved, attrsess=attrsess)
+                except Exception as exc:  # noqa: BLE001 - best-effort metadata
+                    logging.debug("Failed to write ATTRSESS to %s: %s", resolved, exc)
+            if is_terminal_file and (attrproc or attrsess):
+                try:
+                    write_fits_attribution(
+                        resolved,
+                        attrsess=attrsess or None,
+                        attrproc=attrproc or None,
+                    )
+                except Exception as exc:  # noqa: BLE001 - best-effort metadata
+                    logging.debug("Failed to write ATTRPROC to %s: %s", resolved, exc)
+        elif suffix in (".jpg", ".jpeg") and is_terminal_file:
+            try:
+                write_jpeg_user_comment(
+                    resolved,
+                    attrsess=attrsess or None,
+                    attrproc=attrproc or None,
+                )
+            except Exception as exc:  # noqa: BLE001 - best-effort metadata
+                logging.debug("Failed to write EXIF UserComment to %s: %s", resolved, exc)
+
+
 class ToolAction(BaseAction):
     """An action that runs a starbash tool with given commands and context."""
 
@@ -440,6 +580,7 @@ class ToolAction(BaseAction):
             # Siril may have written a FITS sibling (.fits for a declared .fit);
             # bring it to the declared spelling before doit checks its targets.
             _normalize_declared_outputs(self.task.meta)
+            _stamp_task_attribution(self.task, self.task.meta)
         except OSError as e:
             error = FilesystemUnavailableError(
                 f"running {self.tool.name} for task '{self.task.name}'", e

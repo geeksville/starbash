@@ -16,12 +16,23 @@ from __future__ import annotations
 
 import logging
 import re
+import shutil
+import tempfile
+import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
-from starbash.aliases import pre_normalize
+import requests
+
+from starbash.aliases import normalize_target_name, pre_normalize
+from starbash.citation import (
+    build_citation,
+    citation_from_fits_header,
+    write_fits_attribution,
+)
 from starbash.exception import UserHandledError
 from starbash.fits import read_fits_header
 
@@ -31,8 +42,14 @@ __all__ = [
     "canonicalize",
     "channel_from_header",
     "channel_from_name",
+    "channels_from_imported",
+    "copy_channels_to_target",
     "default_metadata",
     "detect_channels",
+    "disambiguate_target_name",
+    "download_export_zip",
+    "extract_export_zip",
+    "resolve_dataset_citation",
     "seed_rows",
     "synthetic_sessions",
 ]
@@ -398,7 +415,11 @@ def seed_rows(canonical_paths: list[Path], shared_metadata: dict[str, Any]) -> l
     ]
 
 
-def synthetic_sessions(channels: list[ImportedChannel]) -> list[dict[str, Any]]:
+def synthetic_sessions(
+    channels: list[ImportedChannel],
+    *,
+    citation: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
     """One reporting-only session per channel, shaped like a ``search_session`` row.
 
     These feed ``about.toml`` / ``sessions.toml`` only; the pipeline itself runs
@@ -419,18 +440,260 @@ def synthetic_sessions(channels: list[ImportedChannel]) -> list[dict[str, Any]]:
         metadata = dict(header)
         metadata["FILTER"] = ch.filter_meta
         metadata["IMAGETYP"] = "light"
-        sessions.append(
-            {
-                "start": date_obs,
-                "end": date_obs,
-                "filter": ch.filter_meta,
-                "imagetyp": "light",
-                "object": header.get("OBJECT"),
-                "telescop": header.get("TELESCOP") or "",
-                "num_images": 1,
-                "exptime_total": exptime,
-                "exptime": exptime,
-                "metadata": metadata,
-            }
-        )
+        session_row: dict[str, Any] = {
+            "start": date_obs,
+            "end": date_obs,
+            "filter": ch.filter_meta,
+            "imagetyp": "light",
+            "object": header.get("OBJECT"),
+            "telescop": header.get("TELESCOP") or "",
+            "num_images": 1,
+            "exptime_total": exptime,
+            "exptime": exptime,
+            "metadata": metadata,
+        }
+        if citation:
+            session_row["citation"] = dict(citation)
+        sessions.append(session_row)
     return sessions
+
+
+def disambiguate_target_name(processed_root: Path, base_name: str) -> str:
+    """Return a unique directory name under ``processed_root``.
+
+    If ``<processed_root>/<base_name>`` does not exist, returns ``base_name``.
+    Otherwise returns ``<base_name>_import1``, ``<base_name>_import2``, etc.
+    """
+    clean = normalize_target_name(base_name) or "import"
+    if not (processed_root / clean).exists():
+        return clean
+    index = 1
+    while (processed_root / f"{clean}_import{index}").exists():
+        index += 1
+    return f"{clean}_import{index}"
+
+
+def resolve_dataset_citation(
+    channels: list[ImportedChannel],
+    *,
+    target_name: str | None = None,
+    existing_sessions_toml: Path | None = None,
+    prompt_user: bool = True,
+) -> dict[str, Any]:
+    """Resolve dataset attribution from existing sessions, FITS headers, or user prompt.
+
+    Search order:
+    1. Existing ``sessions.toml`` ``[[sessions]].citation`` (e.g. from an exported zip).
+    2. FITS headers on any channel (``ATTRSESS`` JSON, then ``OBSERVER`` / ``AUTHOR``).
+    3. Interactive prompt via ``get_interaction().text(...)`` for name, email,
+       website, and license (empty answers leave each field unset).
+    """
+    if existing_sessions_toml is not None and existing_sessions_toml.exists():
+        import tomlkit
+
+        try:
+            doc = tomlkit.parse(existing_sessions_toml.read_text(encoding="utf-8"))
+            for sess in doc.get("sessions", []) or []:
+                cit = sess.get("citation") if isinstance(sess, dict) else None
+                if isinstance(cit, dict) and cit:
+                    return {str(k): v for k, v in cit.items()}
+        except Exception:  # noqa: BLE001 - fall back to FITS headers
+            pass
+
+    for ch in channels:
+        found = citation_from_fits_header(ch.header, target_name=target_name)
+        if found:
+            return found
+
+    if not prompt_user:
+        return {}
+
+    from starbash.interaction import get_interaction
+
+    interaction = get_interaction()
+    name = interaction.text(
+        "Dataset author name (optional, press Enter to skip)",
+        default="",
+        show_default=False,
+    ).strip()
+    email = interaction.text(
+        "Dataset author email (optional, press Enter to skip)",
+        default="",
+        show_default=False,
+    ).strip()
+    website = interaction.text(
+        "Dataset author website URL (optional, press Enter to skip)",
+        default="",
+        show_default=False,
+    ).strip()
+    license_name = interaction.text(
+        "Dataset license (e.g. CC-BY-4.0, optional, press Enter to skip)",
+        default="",
+        show_default=False,
+    ).strip()
+
+    return build_citation(
+        name=name or None,
+        email=email or None,
+        website=website or None,
+        license_name=license_name or None,
+        title=target_name,
+        message="If you use this dataset, please cite it using these metadata.",
+    )
+
+
+def copy_channels_to_target(
+    channels: list[ImportedChannel],
+    dest_dir: Path,
+    *,
+    attrsess: dict[str, Any] | None = None,
+) -> tuple[list[Path], dict[str, str]]:
+    """Copy imported channel FITS files into ``dest_dir/stacked_<CH>.fits``.
+
+    Leaves the source directory completely untouched. If ``attrsess`` is
+    provided, writes the ``ATTRSESS`` header onto each copied FITS file.
+    """
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    canonical_paths: list[Path] = []
+    channel_map: dict[str, str] = {}
+    for ch in channels:
+        dest = dest_dir / f"stacked_{ch.channel}.fits"
+        if dest.exists() and dest.resolve() == ch.source.resolve():
+            canonical_paths.append(dest)
+            channel_map[ch.channel] = dest.name
+            continue
+        if dest.exists():
+            raise UserHandledError(
+                f"Canonical name {dest.name} already exists in {dest_dir}. "
+                f"Refusing to overwrite with {ch.source.name}."
+            )
+        logging.info("Copying %s -> %s (channel %s)", ch.source.name, dest, ch.channel)
+        shutil.copy2(ch.source, dest)
+        ch.source = dest
+        if attrsess:
+            try:
+                write_fits_attribution(dest, attrsess=attrsess)
+            except Exception as exc:  # noqa: BLE001 - best-effort FITS header update
+                logging.debug("Could not write ATTRSESS to %s: %s", dest, exc)
+        canonical_paths.append(dest)
+        channel_map[ch.channel] = dest.name
+    return canonical_paths, channel_map
+
+
+def _export_zip_url(url: str) -> str:
+    """Resolve a target page or archive URL to its ``export.zip`` URL."""
+    cleaned = url.strip()
+    if not cleaned:
+        raise UserHandledError("Import URL must not be empty.")
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise UserHandledError(f"Import URL must be an http(s) URL: {url}")
+    if parsed.path.lower().endswith(".zip"):
+        return cleaned
+    return cleaned.rstrip("/") + "/export.zip"
+
+
+def download_export_zip(url: str, dest_zip: Path, *, timeout: float = 60.0) -> Path:
+    """Download ``<url>/export.zip`` (or direct ``.zip`` URL) to ``dest_zip``."""
+    zip_url = _export_zip_url(url)
+    try:
+        response = requests.get(
+            zip_url,
+            headers={"User-Agent": "starbash"},
+            timeout=timeout,
+            stream=True,
+        )
+        response.raise_for_status()
+    except requests.RequestException as exc:
+        raise UserHandledError(f"Could not download export archive from {zip_url}: {exc}") from exc
+
+    dest_zip.parent.mkdir(parents=True, exist_ok=True)
+    with dest_zip.open("wb") as handle:
+        for chunk in response.iter_content(chunk_size=65536):
+            if chunk:
+                handle.write(chunk)
+    return dest_zip
+
+
+def _safe_zip_member(name: str) -> Path | None:
+    """Return a safe relative Path for a zip entry, or None for directories."""
+    if name.endswith("/"):
+        return None
+    rel = Path(name)
+    if rel.is_absolute() or ".." in rel.parts or any(":" in part for part in rel.parts):
+        raise UserHandledError(f"Unsafe path in export archive: {name!r}")
+    return rel
+
+
+def extract_export_zip(zip_path: Path, processed_root: Path) -> tuple[Path, str, list[Path]]:
+    """Validate and extract a fat ``export.zip`` into ``processed_root/<target>/``.
+
+    Returns ``(target_dir, target_name, fits_files)``.
+    Raises ``UserHandledError`` when the zip is invalid or not a fat export
+    (contains no FITS files for reprocessing).
+    """
+    import tomlkit
+
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            members: list[tuple[zipfile.ZipInfo, Path]] = []
+            for info in zf.infolist():
+                rel = _safe_zip_member(info.filename)
+                if rel is not None:
+                    members.append((info, rel))
+
+            rel_strings = {rel.as_posix() for _, rel in members}
+            if ".starbash/main.toml" not in rel_strings:
+                raise UserHandledError(
+                    f"Export archive {zip_path.name} is missing .starbash/main.toml."
+                )
+
+            fits_members = [
+                rel
+                for _, rel in members
+                if len(rel.parts) == 1 and rel.suffix.lower() in {".fit", ".fits"}
+            ]
+            if not fits_members:
+                raise UserHandledError(
+                    "This export archive does not contain FITS files (it was exported with "
+                    "fat = false) and cannot be imported for reprocessing."
+                )
+
+            # Determine target name from about.toml / main.toml inside the archive.
+            base_name: str | None = None
+            if ".starbash/about.toml" in rel_strings:
+                try:
+                    about_doc = tomlkit.parse(zf.read(".starbash/about.toml").decode("utf-8"))
+                    target_tbl = about_doc.get("target") or about_doc.get("about", {}).get(
+                        "target", {}
+                    )
+                    if isinstance(target_tbl, dict):
+                        raw_id = str(target_tbl.get("id") or "").strip()
+                        if raw_id and raw_id not in ("N/A", "$target"):
+                            base_name = raw_id
+                except Exception:
+                    pass
+            if not base_name:
+                try:
+                    main_doc = tomlkit.parse(zf.read(".starbash/main.toml").decode("utf-8"))
+                    imported_tbl = main_doc.get("imported")
+                    if isinstance(imported_tbl, dict) and imported_tbl.get("target"):
+                        base_name = str(imported_tbl["target"])
+                except Exception:
+                    pass
+
+            target_name = disambiguate_target_name(processed_root, base_name or zip_path.stem)
+            target_dir = processed_root / target_name
+            with tempfile.TemporaryDirectory(dir=processed_root) as tmp_stage:
+                stage_path = Path(tmp_stage)
+                for info, rel in members:
+                    out = stage_path / rel
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                    with zf.open(info, "r") as src, out.open("wb") as dst:
+                        shutil.copyfileobj(src, dst)
+                shutil.move(str(stage_path), str(target_dir))
+    except zipfile.BadZipFile as exc:
+        raise UserHandledError(f"Downloaded file is not a valid zip archive: {exc}") from exc
+
+    extracted_fits = sorted(target_dir / rel for rel in fits_members)
+    return target_dir, target_name, extracted_fits

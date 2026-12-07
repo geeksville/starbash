@@ -282,10 +282,18 @@ def test_info_with_user_preferences(populated_database):
     result = runner.invoke(app, ["user", "email", "test@example.com"])
     assert result.exit_code == 0
 
-    # Check info displays email
+    # Set website & license
+    result = runner.invoke(app, ["user", "website", "https://example.com"])
+    assert result.exit_code == 0
+    result = runner.invoke(app, ["user", "license", "CC-BY-4.0"])
+    assert result.exit_code == 0
+
+    # Check info displays email, website, license
     result = runner.invoke(app, ["info"])
     assert result.exit_code == 0
     assert "test@example.com" in result.stdout
+    assert "https://example.com" in result.stdout
+    assert "CC-BY-4.0" in result.stdout
 
 
 def test_info_master_command_no_repo(setup_test_environment):

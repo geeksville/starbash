@@ -242,6 +242,8 @@ def test_you_page_writes_the_same_keys_as_sb_user_setup(wizard, app_context):
 
     page._name.setText("Ada Lovelace")
     page._email.setText("ada@example.com")
+    page._website.setText("https://ada.example.com")
+    page._license.setText("CC-BY-4.0")
     page._analytics.setChecked(True)
     page._include_email.setChecked(True)
     assert page.validatePage() is True
@@ -249,6 +251,8 @@ def test_you_page_writes_the_same_keys_as_sb_user_setup(wizard, app_context):
     repo = app_context.user_repo
     assert repo.get("user.name") == "Ada Lovelace"
     assert repo.get("user.email") == "ada@example.com"
+    assert repo.get("user.website") == "https://ada.example.com"
+    assert repo.get("user.license") == "CC-BY-4.0"
     assert repo.get("analytics.enabled") is True
     assert repo.get("analytics.include_user") is True
 

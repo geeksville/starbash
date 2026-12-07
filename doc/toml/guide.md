@@ -564,6 +564,24 @@ excluded = true                  # omit the flag (or the whole entry) to run it
   commented; uncomment `value` to activate the override.
 - Per‑session settings use the same shape nested under each `[[sessions]]` entry.
 
+See [Processed Target `.starbash/` Schema](processed-target.md) for the complete
+schema of `main.toml`, `about.toml` (`[export]`, `[processing.citation]`),
+`sessions.toml` (`[sessions.citation]`), and `run-log.toml`.
+
+### Importing pre-stacked targets
+
+You can import pre-stacked FITS files from a local folder or from a published
+Starbash export archive:
+
+```bash
+sb import --dir /path/to/stacked-fits   # copies channels into your processed repo
+sb import --url https://<user>.github.io/starbash-public/targets/<slug>/
+```
+
+Imported targets live in `<processed_repo>/<target>/` (marked with
+`[about].imported = true` and `[export].fat = true`), work with `sb select target`,
+`sb process auto`, the GUI Targets page, and `sb publish github`.
+
 ---
 
 ## 9. Raw and master repos

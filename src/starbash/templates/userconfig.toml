@@ -38,7 +38,7 @@ kind = "preferences"
 # name = "Your Name"
 # email = "youremail@somedomain.com"
 # website = "https://yourwebsite"
-# license = "FIXME eventually applied as the default license for generated images Creative commons etc..."
+# license = "CC-BY-4.0"
 
 
 [config]

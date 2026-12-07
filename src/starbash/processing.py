@@ -503,6 +503,44 @@ class Processing(ProcessingLike):
         self.sb.reindex_repos()
         return True
 
+    def _discover_imported_targets(self) -> dict[str, Path]:
+        """Return ``{target_key: target_dir}`` for imported targets in the processed repo."""
+        repo_manager = getattr(self.sb, "repo_manager", None)
+        if repo_manager is None:
+            return {}
+        processed_repo = repo_manager.get_repo_by_kind("processed")
+        if processed_repo is None:
+            return {}
+        root = processed_repo.get_path()
+        if root is None or not root.is_dir():
+            return {}
+
+        selection = getattr(self.sb, "selection", None)
+        selected_targets = {
+            normalize_target_name(t) for t in (getattr(selection, "targets", None) or []) if t
+        }
+        discovered: dict[str, Path] = {}
+        for pt in ProcessedTarget.discover(root):
+            about_sec = pt.about.get("about", {}) if isinstance(pt.about, dict) else {}
+            is_imported = bool(
+                (isinstance(about_sec, dict) and about_sec.get("imported")) or pt.import_info()
+            )
+            if not is_imported:
+                continue
+            key = normalize_target_name(pt.name.name) or pt.name.name
+            if selected_targets and key not in selected_targets:
+                imp_target = normalize_target_name(str(pt.import_info().get("target") or ""))
+                target_tbl = pt.about.get("target", {}) if isinstance(pt.about, dict) else {}
+                about_id = (
+                    normalize_target_name(str(target_tbl.get("id") or ""))
+                    if isinstance(target_tbl, dict)
+                    else ""
+                )
+                if imp_target not in selected_targets and about_id not in selected_targets:
+                    continue
+            discovered[key] = pt.name
+        return discovered
+
     def run_all_stages(self) -> list[ProcessingResult]:
         """On the currently active session, run all processing stages
 
@@ -543,12 +581,16 @@ class Processing(ProcessingLike):
             if target:
                 targets[normalize_target_name(target)] = None
 
+        imported_targets = self._discover_imported_targets()
         targets_list: list[str | None] = list(targets)
+        for imp_key in imported_targets:
+            if imp_key not in targets:
+                targets_list.append(imp_key)
 
         import starbash
 
         results: list[ProcessingResult] = []
-        auto_process_masters = starbash.process_masters
+        auto_process_masters = starbash.process_masters and bool(sessions)
         master_results: list[ProcessingResult] = []
         if auto_process_masters:
             master_results = self.run_master_stages()
@@ -561,6 +603,8 @@ class Processing(ProcessingLike):
         prebuilt: dict[str | None, list[TaskDict]] = {}
         try:
             for index, t in enumerate(targets_list, start=1):
+                if t is not None and t in imported_targets and t not in targets:
+                    continue
                 events.publish(
                     events.EVENT_PROCESS_TARGET,
                     {"target": t, "index": index, "total": len(targets_list)},
@@ -576,6 +620,18 @@ class Processing(ProcessingLike):
 
             # --- run: execute the pre-built target tasks ---
             for index, t in enumerate(targets_list, start=1):
+                if t is not None and t in imported_targets and t not in targets:
+                    imp_dir = imported_targets[t]
+                    imp_results = self.run_import(
+                        imp_dir,
+                        force=starbash.force_regen,
+                        prompt_attribution=False,
+                        index=index,
+                        total=len(targets_list),
+                        prune=False,
+                    )
+                    results.extend(imp_results)
+                    continue
                 events.publish(
                     events.EVENT_RUN_STARTED,
                     {"target": t or "masters", "index": index, "total": len(targets_list)},
@@ -599,21 +655,28 @@ class Processing(ProcessingLike):
 
         return results
 
-    def run_import(self, target_dir: str | Path, *, force: bool = False) -> list[ProcessingResult]:
-        """Import a folder of pre-stacked FITS as a processed target and run it.
+    def run_import(
+        self,
+        target_dir: str | Path,
+        *,
+        force: bool = False,
+        channels_override: tuple[list[Any], dict[str, str]] | None = None,
+        dataset_citation: dict[str, Any] | None = None,
+        source_dir: str | None = None,
+        source_url: str | None = None,
+        prompt_attribution: bool = True,
+        index: int = 1,
+        total: int = 1,
+        prune: bool = True,
+    ) -> list[ProcessingResult]:
+        """Import or reprocess a target folder of pre-stacked FITS and run it.
 
-        ``sb import`` (doc/plans/import.md): canonicalise each channel file to
-        its ``stacked_<CH>.fits`` name, write the target's ``.starbash`` config
-        inside the folder, seed the graph with a synthetic ``stack_import`` task
-        and run the ordinary post-stack pipeline (crop -> background -> deblur/
-        denoise -> palette -> starnet -> veralux -> merge_stars -> thumbnail).
-        Re-running on a folder that already has ``.starbash`` reprocesses it:
-        the canonical files are re-verified and doit's up-to-date rules decide
-        what to rebuild (``force`` regenerates everything).
-
-        Args:
-            target_dir: the folder of pre-stacked FITS to import.
-            force: pass ``-a`` to doit (regenerate outputs even when unchanged).
+        ``sb import`` (doc/plans/import.md): ensure the channel files are in
+        canonical ``stacked_<CH>.fits`` form inside ``target_dir`` (which lives
+        in the ``processed`` repo for new imports), seed the graph with a
+        synthetic ``stack_import`` task, and run the ordinary post-stack pipeline
+        (crop -> background -> deblur/denoise -> palette -> starnet -> veralux ->
+        merge_stars -> thumbnail).
         """
         import starbash
         from starbash.importing import (
@@ -621,6 +684,7 @@ class Processing(ProcessingLike):
             channels_from_imported,
             default_metadata,
             detect_channels,
+            resolve_dataset_citation,
             seed_rows,
         )
 
@@ -628,23 +692,35 @@ class Processing(ProcessingLike):
         if not target_dir.is_dir():
             raise UserHandledError(f"Import folder does not exist: {target_dir}")
 
-        # A folder that already has a .starbash config is a *reprocess*: rebuild
-        # the channels from the recorded block instead of re-scanning (the folder
-        # now also holds generated outputs like SHO.fits, which are not channels).
-        recorded = (
-            channels_from_imported(target_dir)
-            if (target_dir / ".starbash" / "main.toml").exists()
-            else None
-        )
-        if recorded is not None:
-            channels, original_map = recorded
+        if channels_override is not None:
+            channels, original_map = channels_override
             canonical_paths = [ch.source for ch in channels]
         else:
-            channels = detect_channels(target_dir)
-            original_map = {ch.channel: ch.source.name for ch in channels}
-            canonical_paths, _ = canonicalize(target_dir, channels)
+            # A folder that already has a .starbash config is a *reprocess*: rebuild
+            # the channels from the recorded block instead of re-scanning (the folder
+            # now also holds generated outputs like SHO.fits, which are not channels).
+            recorded = (
+                channels_from_imported(target_dir)
+                if (target_dir / ".starbash" / "main.toml").exists()
+                else None
+            )
+            if recorded is not None:
+                channels, original_map = recorded
+                canonical_paths = [ch.source for ch in channels]
+            else:
+                channels = detect_channels(target_dir)
+                original_map = {ch.channel: ch.source.name for ch in channels}
+                canonical_paths, _ = canonicalize(target_dir, channels)
 
         target_hint = str(channels[0].header.get("OBJECT") or target_dir.name or "import")
+        if dataset_citation is None:
+            dataset_citation = resolve_dataset_citation(
+                channels,
+                target_name=target_hint,
+                existing_sessions_toml=target_dir / ".starbash" / "sessions.toml",
+                prompt_user=prompt_attribution,
+            )
+
         shared_metadata = default_metadata(channels)
         self.import_dir = target_dir
         self._import_seed = {
@@ -653,17 +729,31 @@ class Processing(ProcessingLike):
             "default_metadata": shared_metadata,
         }
 
-        key = self._import_process_key(target_dir, target_hint)
+        key = self._import_process_key(target_dir, target_dir.name or target_hint)
 
         saved_force = starbash.force_regen
         if force:
             starbash.force_regen = True
         try:
-            events.publish(events.EVENT_PROCESS_TARGET, {"target": key, "index": 1, "total": 1})
-            pt, tasks = self._import_job(key, target_dir, channels, original_map)
+            events.publish(
+                events.EVENT_PROCESS_TARGET,
+                {"target": key, "index": index, "total": total},
+            )
+            pt, tasks = self._import_job(
+                key,
+                target_dir,
+                channels,
+                original_map,
+                dataset_citation=dataset_citation,
+                source_dir=source_dir,
+                source_url=source_url,
+            )
 
             self.processed_target = pt
-            events.publish(events.EVENT_RUN_STARTED, {"target": key, "index": 1, "total": 1})
+            events.publish(
+                events.EVENT_RUN_STARTED,
+                {"target": key, "index": index, "total": total},
+            )
             results = self._run_all_tasks(tasks, prune=False)
             self._finish_runs(results)
             return results
@@ -672,7 +762,8 @@ class Processing(ProcessingLike):
             self.import_dir = None
             self._import_seed = None
             self.processed_target = None
-            cleanup_old_contexts()
+            if prune:
+                cleanup_old_contexts()
 
     def _processed_target_of(self, tasks: list[TaskDict]) -> ProcessedTarget | None:
         """The :class:`ProcessedTarget` that owns a batch of tasks (or None)."""
@@ -1115,14 +1206,28 @@ class Processing(ProcessingLike):
         target_dir: Path,
         channels: list[Any],
         channel_map: dict[str, str],
+        *,
+        dataset_citation: dict[str, Any] | None = None,
+        source_dir: str | None = None,
+        source_url: str | None = None,
     ) -> tuple[ProcessedTarget, list[TaskDict]]:
         """Build the import's ProcessedTarget and full task graph (no execution)."""
         from starbash.importing import synthetic_sessions
 
         pt = ProcessedTarget(self, key)
         try:
+            existing_info = pt.import_info()
+            effective_source_dir = source_dir or (
+                str(existing_info["source_dir"])
+                if existing_info.get("source_dir")
+                else str(target_dir)
+            )
+            effective_source_url = source_url or (
+                str(existing_info["source_url"]) if existing_info.get("source_url") else None
+            )
             pt.set_import_info(
-                source_dir=str(target_dir),
+                source_dir=effective_source_dir,
+                source_url=effective_source_url,
                 target=key,
                 channels=channel_map,
             )
@@ -1131,12 +1236,16 @@ class Processing(ProcessingLike):
             pt.config_valid = False
 
             tasks = self._build_target_tasks(pt)
+            for task in tasks:
+                meta = task.get("meta")
+                if isinstance(meta, dict):
+                    meta["is_imported"] = True
             pt.config_valid = True
         finally:
             # The pipeline multiplexed over zero sessions; install the
             # reporting-only sessions before the config is finalised (also on
             # failure, so a build error is not masked by a report-template miss).
-            self.sessions = synthetic_sessions(channels)
+            self.sessions = synthetic_sessions(channels, citation=dataset_citation)
             pt.close()
         return pt, tasks
 
@@ -1974,6 +2083,35 @@ class Processing(ProcessingLike):
 
         return newly_excluded
 
+    @staticmethod
+    def _mark_terminal_outputs(tasks: list[TaskDict]) -> None:
+        """Mark tasks whose outputs are never consumed as ``file_dep`` by any later task.
+
+        Used by :func:`starbash.doit._stamp_task_attribution` so ``ATTRPROC`` and
+        JPEG EXIF ``UserComment`` are written only onto terminal target products,
+        keeping intermediate ``file_dep`` FITS untouched for incremental doit runs.
+        """
+        all_deps = {
+            canonical_fits_path(os.path.realpath(str(dep)))
+            for task in tasks
+            for dep in (task.get("file_dep") or [])
+        }
+        for task in tasks:
+            meta = task.get("meta")
+            if not isinstance(meta, dict):
+                continue
+            targets = task.get("targets") or []
+            if not targets:
+                meta["is_terminal_output"] = False
+                continue
+            terminal = {
+                canonical_fits_path(os.path.realpath(str(t)))
+                for t in targets
+                if canonical_fits_path(os.path.realpath(str(t))) not in all_deps
+            }
+            meta["terminal_targets"] = terminal
+            meta["is_terminal_output"] = bool(terminal)
+
     def preflight_tasks(self, tasks: list[TaskDict]) -> list[TaskDict]:
         """Apply the target's exclusions and tool availability to a built graph.
 
@@ -1986,6 +2124,8 @@ class Processing(ProcessingLike):
 
         # drop any stages whose required tool isn't installed on this machine
         tasks = self._remove_missing_tool_tasks(tasks)
+
+        self._mark_terminal_outputs(tasks)
 
         set_used_stages_from_tasks(tasks)
 

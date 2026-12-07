@@ -1,13 +1,15 @@
-"""Tests for the ``sb import`` command: run_import graph, registry, CLI."""
+"""Tests for the ``sb import`` command: run_import graph, unified processed repo, --dir/--url CLI."""
 
+import io
+import zipfile
+from pathlib import Path
 from typing import Any
 
 import pytest
 import tomlkit
 from typer.testing import CliRunner
 
-from starbash.aliases import normalize_target_name
-from starbash.commands import imports as imports_cmd
+from starbash.citation import ATTRSESS_KEY, read_fits_citation
 from starbash.main import app
 from tests.unit.test_importing import write_fits
 
@@ -38,10 +40,24 @@ def fake_tools(monkeypatch):
 @pytest.fixture
 def import_folder(tmp_path):
     """A tiny pre-stacked trio, named like the private/import example."""
-    write_fits(tmp_path / "NGC 281 Ha.fit", filt="H")
-    write_fits(tmp_path / "NGC 281 Oiii.fit", filt="O")
-    write_fits(tmp_path / "NGC 281 Sii.fit", filt="S")
-    return tmp_path
+    src = tmp_path / "source_fits"
+    src.mkdir()
+    write_fits(src / "NGC 281 Ha.fit", filt="H")
+    write_fits(src / "NGC 281 Oiii.fit", filt="O")
+    write_fits(src / "NGC 281 Sii.fit", filt="S")
+    return src
+
+
+@pytest.fixture
+def processed_repo(setup_test_environment, tmp_path):
+    """Configure a local ``processed`` repository for import tests."""
+    from starbash.app import Starbash
+
+    proc_dir = tmp_path / "processed"
+    proc_dir.mkdir()
+    with Starbash() as sb:
+        sb.add_local_repo(str(proc_dir), repo_type="processed")
+    return proc_dir
 
 
 class TestRunImportPipeline:
@@ -62,7 +78,7 @@ class TestRunImportPipeline:
 
             monkeypatch.setattr(proc, "_run_all_tasks", fake_run)
 
-            results = proc.run_import(import_folder)
+            results = proc.run_import(import_folder, prompt_attribution=False)
             assert results == []
 
             names = [t["name"] for t in captured["tasks"]]
@@ -120,6 +136,12 @@ class TestRunImportPipeline:
         assert doc["imported"]["channels"]["Ha"] == "NGC 281 Ha.fit"
         assert doc["repo"]["kind"] == "processed-target"
 
+        about_doc: Any = tomlkit.parse(
+            (import_folder / ".starbash" / "about.toml").read_text(encoding="utf-8")
+        )
+        assert about_doc["about"]["imported"] is True
+        assert about_doc["export"]["fat"] is True
+
     def test_reprocess_is_idempotent(
         self, setup_test_environment, mock_analytics, fake_tools, import_folder, monkeypatch
     ):
@@ -139,7 +161,7 @@ class TestRunImportPipeline:
                 return []
 
             monkeypatch.setattr(proc, "_run_all_tasks", fake_run)
-            proc.run_import(import_folder)
+            proc.run_import(import_folder, prompt_attribution=False)
             names = [t["name"] for t in captured["tasks"]]
             assert any(n.startswith("crop_") for n in names)
 
@@ -186,7 +208,7 @@ class TestRunImportPipeline:
                 return []
 
             monkeypatch.setattr(proc, "_run_all_tasks", fake_run)
-            proc.run_import(import_folder)
+            proc.run_import(import_folder, prompt_attribution=False)
 
             seed = next(t for t in captured["tasks"] if t["name"].startswith("stack_import_"))
             rows = seed["meta"]["context"]["output"].image_rows
@@ -229,36 +251,7 @@ class TestRunImportPipeline:
 
         with Starbash() as sb, Processing(sb) as proc:
             with pytest.raises(UserHandledError, match="imported as"):
-                proc.run_import(import_folder)
-
-
-class TestRegistryAndResolve:
-    def test_register_and_resolve_by_path_and_label(
-        self, setup_test_environment, mock_analytics, import_folder
-    ):
-        from starbash.app import Starbash
-
-        with Starbash() as sb:
-            imports_cmd._register_import_dir(sb, import_folder)
-            assert imports_cmd._registry_dirs(sb) == [str(import_folder.resolve())]
-
-            # Deduplicated on a second registration.
-            imports_cmd._register_import_dir(sb, import_folder)
-            assert imports_cmd._registry_dirs(sb) == [str(import_folder.resolve())]
-
-            assert imports_cmd._resolve_import_arg(sb, str(import_folder)) == import_folder
-            assert imports_cmd._resolve_import_arg(sb, import_folder.name) == import_folder
-            assert (
-                imports_cmd._resolve_import_arg(sb, normalize_target_name(import_folder.name))
-                == import_folder
-            )
-
-    def test_unknown_label_is_rejected(self, setup_test_environment, mock_analytics):
-        from starbash.app import Starbash
-
-        with Starbash() as sb:
-            with pytest.raises(Exception, match="neither a folder nor a known import"):
-                imports_cmd._resolve_import_arg(sb, "definitely-not-a-label")
+                proc.run_import(import_folder, prompt_attribution=False)
 
 
 class TestImportCommandCli:
@@ -266,25 +259,192 @@ class TestImportCommandCli:
         runner = CliRunner(env={"NO_COLOR": "1", "TERM": "dumb"})
         result = runner.invoke(app, ["import"])
         assert result.exit_code == 1
-        assert "needs a folder or a label" in result.output
+        assert "--dir" in result.output and "--url" in result.output
         assert "Traceback" not in result.output
 
-    def test_import_list_shows_registered_folders(
-        self, setup_test_environment, mock_analytics, import_folder
+    def test_import_rejects_both_dir_and_url(self, tmp_path):
+        runner = CliRunner(env={"NO_COLOR": "1", "TERM": "dumb"})
+        result = runner.invoke(
+            app, ["import", "--dir", str(tmp_path), "--url", "https://example.com"]
+        )
+        assert result.exit_code == 1
+        assert "exactly one" in result.output
+
+    def test_import_rejects_positional_arg_and_list_flag(self, tmp_path):
+        runner = CliRunner(env={"NO_COLOR": "1", "TERM": "dumb"})
+        assert runner.invoke(app, ["import", str(tmp_path)]).exit_code != 0
+        assert runner.invoke(app, ["import", "--list"]).exit_code != 0
+
+    def test_import_dir_copies_into_processed_repo_and_disambiguates(
+        self,
+        setup_test_environment,
+        mock_analytics,
+        fake_tools,
+        import_folder,
+        processed_repo,
+        monkeypatch,
+    ):
+        from starbash.processing import Processing
+
+        monkeypatch.setattr(Processing, "_run_all_tasks", lambda self, tasks, prune=True: [])
+        runner = CliRunner(env={"NO_COLOR": "1", "TERM": "dumb"})
+
+        prompts = "Alice Observer\nalice@example.com\nhttps://alice.example\nCC-BY-4.0\n"
+        result = runner.invoke(app, ["import", "--dir", str(import_folder)], input=prompts)
+        assert result.exit_code == 0, result.output
+
+        first = processed_repo / "ngc281w"
+        assert (first / "stacked_Ha.fits").exists()
+        assert (first / ".starbash" / "about.toml").exists()
+        assert (import_folder / "NGC 281 Ha.fit").exists()
+        assert read_fits_citation(first / "stacked_Ha.fits", ATTRSESS_KEY)["authors"] == [
+            {"family-names": "Observer", "given-names": "Alice"}
+        ]
+        sessions_doc: Any = tomlkit.parse(
+            (first / ".starbash" / "sessions.toml").read_text(encoding="utf-8")
+        )
+        assert sessions_doc["sessions"][0]["citation"]["license"] == "CC-BY-4.0"
+
+        result2 = runner.invoke(app, ["import", "--dir", str(import_folder)], input="\n\n\n\n")
+        assert result2.exit_code == 0, result2.output
+        assert (processed_repo / "ngc281w_import1" / "stacked_Ha.fits").exists()
+
+    def test_import_url_fetches_fat_export_and_processes(
+        self,
+        setup_test_environment,
+        mock_analytics,
+        fake_tools,
+        processed_repo,
+        tmp_path,
+        monkeypatch,
+    ):
+        from starbash.processing import Processing
+
+        src = tmp_path / "zip_src"
+        src.mkdir()
+        write_fits(src / "stacked_Ha.fits", filt="H", obj="NGC 281W")
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr(
+                ".starbash/main.toml",
+                '[repo]\nkind = "processed-target"\n[imported]\ntarget = "ngc281w"\n'
+                '[imported.channels]\nHa = "NGC 281 Ha.fit"\n',
+            )
+            zf.writestr(
+                ".starbash/about.toml",
+                '[about]\nimported = true\n[target]\nid = "NGC 281W"\n[export]\nfat = true\n',
+            )
+            zf.writestr(
+                ".starbash/sessions.toml",
+                '[[sessions]]\nstart = "2026-10-29T00:14:21"\n[sessions.citation]\n'
+                'cff-version = "1.2.0"\nmessage = "Cite me"\nlicense = "CC0-1.0"\n'
+                '[[sessions.citation.authors]]\nname = "RemoteUser"\n',
+            )
+            zf.write(src / "stacked_Ha.fits", arcname="stacked_Ha.fits")
+        zip_bytes = buf.getvalue()
+
+        class FakeResp:
+            def raise_for_status(self) -> None:
+                pass
+
+            def iter_content(self, chunk_size: int = 65536):
+                yield zip_bytes
+
+        seen_urls: list[str] = []
+
+        def fake_get(url: str, **kwargs):
+            seen_urls.append(url)
+            return FakeResp()
+
+        monkeypatch.setattr("starbash.importing.requests.get", fake_get)
+        monkeypatch.setattr(Processing, "_run_all_tasks", lambda self, tasks, prune=True: [])
+
+        runner = CliRunner(env={"NO_COLOR": "1", "TERM": "dumb"})
+        result = runner.invoke(
+            app,
+            ["import", "--url", "https://example.github.io/starbash-public/targets/ngc281w/"],
+        )
+        assert result.exit_code == 0, result.output
+        assert seen_urls == ["https://example.github.io/starbash-public/targets/ngc281w/export.zip"]
+
+        dest = processed_repo / "ngc281w"
+        assert (dest / "stacked_Ha.fits").exists()
+        main_doc: Any = tomlkit.parse(
+            (dest / ".starbash" / "main.toml").read_text(encoding="utf-8")
+        )
+        assert (
+            main_doc["imported"]["source_url"]
+            == "https://example.github.io/starbash-public/targets/ngc281w/"
+        )
+        sessions_doc: Any = tomlkit.parse(
+            (dest / ".starbash" / "sessions.toml").read_text(encoding="utf-8")
+        )
+        assert sessions_doc["sessions"][0]["citation"]["authors"][0]["name"] == "RemoteUser"
+
+    def test_import_url_rejects_non_fat_export(
+        self,
+        setup_test_environment,
+        mock_analytics,
+        processed_repo,
+        monkeypatch,
+    ):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr(".starbash/main.toml", '[repo]\nkind = "processed-target"\n')
+            zf.writestr(
+                ".starbash/about.toml", "[about]\nimported = false\n[export]\nfat = false\n"
+            )
+        zip_bytes = buf.getvalue()
+
+        class FakeResp:
+            def raise_for_status(self) -> None:
+                pass
+
+            def iter_content(self, chunk_size: int = 65536):
+                yield zip_bytes
+
+        monkeypatch.setattr("starbash.importing.requests.get", lambda url, **kwargs: FakeResp())
+
+        runner = CliRunner(env={"NO_COLOR": "1", "TERM": "dumb"})
+        result = runner.invoke(
+            app, ["import", "--url", "https://example.github.io/starbash-public/targets/m42"]
+        )
+        assert result.exit_code == 1
+        assert "fat = false" in result.output
+
+    def test_process_auto_discovers_and_selects_imported_targets(
+        self,
+        setup_test_environment,
+        mock_analytics,
+        fake_tools,
+        import_folder,
+        processed_repo,
+        monkeypatch,
     ):
         from starbash.app import Starbash
+        from starbash.processing import Processing
 
-        with Starbash() as sb:
-            imports_cmd._register_import_dir(sb, import_folder)
-
+        monkeypatch.setattr(Processing, "_run_all_tasks", lambda self, tasks, prune=True: [])
         runner = CliRunner(env={"NO_COLOR": "1", "TERM": "dumb"})
-        result = runner.invoke(app, ["import", "--list"])
-        assert result.exit_code == 0, result.output
-        assert "Imported targets" in result.output
-        assert import_folder.name in result.output
+        assert (
+            runner.invoke(app, ["import", "--dir", str(import_folder)], input="\n\n\n\n").exit_code
+            == 0
+        )
 
-    def test_import_rejects_a_missing_folder(self, setup_test_environment, mock_analytics):
-        runner = CliRunner(env={"NO_COLOR": "1", "TERM": "dumb"})
-        result = runner.invoke(app, ["import", "/does/not/exist/anywhere"])
-        assert result.exit_code == 1
-        assert "neither a folder nor a known import label" in result.output
+        assert runner.invoke(app, ["select", "target", "ngc281w"]).exit_code == 0
+        info_out = runner.invoke(app, ["info", "target"])
+        assert info_out.exit_code == 0
+        assert "ngc281w" in info_out.output
+
+        called_dirs: list[Path] = []
+        orig_run_import = Processing.run_import
+
+        def spy_run_import(self, target_dir, **kwargs):
+            called_dirs.append(Path(target_dir))
+            return orig_run_import(self, target_dir, **kwargs)
+
+        monkeypatch.setattr(Processing, "run_import", spy_run_import)
+        with Starbash() as sb, Processing(sb) as proc:
+            proc.run_all_stages()
+
+        assert [p.name for p in called_dirs] == ["ngc281w"]

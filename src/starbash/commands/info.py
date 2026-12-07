@@ -34,13 +34,22 @@ def dump_column(sb: Starbash, human_name: str, column_name: str) -> None:
     # Also do a complete unfiltered search so we can compare for the users
     allsessions = sb.db.search_session([])
 
-    column_name = get_column_name(column_name)
-    found = [session[column_name] for session in sessions if session[column_name]]
-    allfound = [session[column_name] for session in allsessions if session[column_name]]
+    column_name_sql = get_column_name(column_name)
+    found = [session[column_name_sql] for session in sessions if session[column_name_sql]]
+    allfound = [session[column_name_sql] for session in allsessions if session[column_name_sql]]
 
     # Count occurrences of each telescope
     found_counts = Counter(found)
     all_counts = Counter(allfound)
+
+    if column_name == Database.OBJECT_KEY:
+        from starbash.aliases import normalize_target_name
+
+        selected_targets = {normalize_target_name(t) for t in (sb.selection.targets or []) if t}
+        for imp_name in sb.imported_target_names():
+            all_counts.setdefault(imp_name, 1)
+            if not selected_targets or normalize_target_name(imp_name) in selected_targets:
+                found_counts.setdefault(imp_name, 1)
 
     # Sort by telescope name
     sorted_list = sorted(found_counts.items())
@@ -177,6 +186,14 @@ def main_callback(ctx: typer.Context) -> None:
             user_email = sb.user_repo.get("user.email")
             if user_email:
                 table.add_row("User Email", str(user_email))
+
+            user_website = sb.user_repo.get("user.website")
+            if user_website:
+                table.add_row("User Website", str(user_website))
+
+            user_license = sb.user_repo.get("user.license")
+            if user_license:
+                table.add_row("User License", str(user_license))
 
             # Show number of repos
             table.add_row("Total Repositories", str(len(sb.repo_manager.repos)))

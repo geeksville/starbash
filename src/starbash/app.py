@@ -761,6 +761,45 @@ class Starbash:
 
         return True
 
+    def imported_target_names(self) -> list[str]:
+        """Return normalized target names for imported targets in the ``processed`` repo."""
+        processed_repo = self.repo_manager.get_repo_by_kind("processed")
+        if processed_repo is None:
+            return []
+        root = processed_repo.get_path()
+        if root is None or not root.is_dir():
+            return []
+
+        import tomlkit
+
+        names: list[str] = []
+        for child in sorted(root.iterdir()):
+            if not child.is_dir():
+                continue
+            main_toml = child / ".starbash" / "main.toml"
+            if not main_toml.exists():
+                continue
+            is_imported = False
+            about_toml = child / ".starbash" / "about.toml"
+            if about_toml.exists():
+                try:
+                    about_doc = tomlkit.parse(about_toml.read_text(encoding="utf-8"))
+                    about_sec = about_doc.get("about")
+                    if isinstance(about_sec, dict) and about_sec.get("imported"):
+                        is_imported = True
+                except Exception:
+                    pass
+            if not is_imported:
+                try:
+                    main_doc = tomlkit.parse(main_toml.read_text(encoding="utf-8"))
+                    if isinstance(main_doc.get("imported"), dict) and main_doc.get("imported"):
+                        is_imported = True
+                except Exception:
+                    pass
+            if is_imported:
+                names.append(normalize_target_name(child.name) or child.name)
+        return names
+
     def add_image(
         self, repo: Repo, f: Path, force: bool = False, extra_metadata: dict[str, Any] = {}
     ) -> dict[str, Any] | None:

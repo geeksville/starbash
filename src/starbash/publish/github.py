@@ -6,6 +6,7 @@ import html
 import re
 import shutil
 import warnings
+import zipfile
 from collections.abc import Sequence
 from importlib import resources
 from pathlib import Path
@@ -17,6 +18,7 @@ from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeEl
 from tomlkit.exceptions import ParseError
 
 from starbash import console
+from starbash.citation import build_user_citation, default_github_target_url
 from starbash.paths import get_publish_site_dir
 from starbash.processed_target import ProcessedTarget, StageOption, stage_declarations
 
@@ -180,6 +182,87 @@ def stage_tree_html(stages: Sequence[StageOption]) -> str:
         lines.extend(_stage_row(stage))
     lines.extend(["</ul>", "</div>"])
     return "\n".join(lines)
+
+
+def _citation_author_text(citation: dict[str, Any]) -> str | None:
+    """Format CFF ``authors`` entries into a readable display string."""
+    authors = citation.get("authors")
+    if not isinstance(authors, list) or not authors:
+        return None
+    parts: list[str] = []
+    for author in authors:
+        if not isinstance(author, dict):
+            continue
+        if author.get("name"):
+            parts.append(str(author["name"]))
+        else:
+            given = str(author.get("given-names") or "").strip()
+            family = str(author.get("family-names") or "").strip()
+            combined = " ".join(p for p in (given, family) if p)
+            if combined:
+                parts.append(combined)
+    return ", ".join(parts) if parts else None
+
+
+def _citation_view(citation: Any) -> dict[str, Any] | None:
+    """Normalize a CFF citation dict for template rendering."""
+    if not isinstance(citation, dict) or not citation:
+        return None
+    author = _citation_author_text(citation)
+    contact = citation.get("contact")
+    email = str(contact.get("email") or "").strip() if isinstance(contact, dict) else ""
+    url = str(citation.get("url") or "").strip()
+    license_name = str(citation.get("license") or "").strip()
+    version = str(citation.get("version") or "").strip()
+    if not any((author, email, url, license_name)):
+        return None
+    return {
+        "author": author,
+        "email": email or None,
+        "url": url or None,
+        "license": license_name or None,
+        "version": version or None,
+        "date_released": citation.get("date-released"),
+    }
+
+
+def _reprocessable_fits(directory: Path) -> list[Path]:
+    """Return base stacked FITS files in ``directory`` needed for reprocessing."""
+    return sorted(
+        (
+            path
+            for path in directory.iterdir()
+            if path.is_file()
+            and path.suffix.lower() in {".fit", ".fits"}
+            and path.name.lower().startswith("stacked")
+        ),
+        key=lambda path: path.name.lower(),
+    )
+
+
+def _write_export_zip(target_dir: Path, dest_zip: Path, *, fat: bool) -> Path:
+    """Create ``export.zip`` containing ``.starbash/*.toml`` and optional stacked FITS."""
+    dest_zip.parent.mkdir(parents=True, exist_ok=True)
+    metadata_dir = target_dir / ".starbash"
+    toml_files = (
+        sorted(
+            (
+                p
+                for p in metadata_dir.iterdir()
+                if p.is_file() and p.name in ("main.toml", "about.toml", "sessions.toml")
+            ),
+            key=lambda p: p.name,
+        )
+        if metadata_dir.is_dir()
+        else []
+    )
+    fits_files = _reprocessable_fits(target_dir) if fat else []
+    with zipfile.ZipFile(dest_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for path in toml_files:
+            zf.write(path, arcname=f".starbash/{path.name}")
+        for path in fits_files:
+            zf.write(path, arcname=path.name)
+    return dest_zip
 
 
 class GitHubPublisher:
@@ -370,6 +453,53 @@ class GitHubPublisher:
                 page_images = [f"../../{url}" for url in image_urls]
                 seo_image = f"/{image_urls[0]}" if image_urls else None
                 stage_tree = stage_tree_html(processed.stage_options(declarations))
+
+                # Export zip (always includes .starbash/*.toml; stacked*.fits when fat = true)
+                export_cfg = document.get("export", {})
+                is_fat_export = (
+                    bool(export_cfg.get("fat", False)) if isinstance(export_cfg, dict) else False
+                )
+                export_zip_path = posts / slug / "export.zip"
+                _write_export_zip(directory, export_zip_path, fat=is_fat_export)
+
+                # Attribution metadata (from about.toml / sessions.toml, falling back to user prefs)
+                processing_block = document.get("processing", {})
+                raw_proc_cit = (
+                    processing_block.get("citation") if isinstance(processing_block, dict) else None
+                )
+                if not isinstance(raw_proc_cit, dict) or not raw_proc_cit:
+                    user_repo = getattr(self.sb, "user_repo", None)
+                    if user_repo is not None:
+                        raw_proc_cit = build_user_citation(
+                            user_repo,
+                            target_name=name,
+                            title=name,
+                            github_username=self.github_username,
+                        )
+                processing_citation = _citation_view(raw_proc_cit)
+
+                session_citations: list[dict[str, Any]] = []
+                seen_citations: set[str] = set()
+                for sess in document.get("sessions", []):
+                    cit_view = _citation_view(
+                        sess.get("citation") if isinstance(sess, dict) else None
+                    )
+                    if cit_view is None:
+                        continue
+                    dedupe_key = repr(sorted(cit_view.items()))
+                    if dedupe_key not in seen_citations:
+                        seen_citations.add(dedupe_key)
+                        session_citations.append(cit_view)
+
+                target_page_url = default_github_target_url(
+                    name, github_username=self.github_username
+                )
+                reprocess_url = target_page_url or (
+                    f"https://{self.github_username}.github.io/starbash-public/targets/{slug}/"
+                    if self.github_username
+                    else None
+                )
+
                 page_name = f"{slug}.md"
                 post = self.environment.get_template("target.md.jinja").render(
                     target={**target, "name": name},
@@ -381,6 +511,11 @@ class GitHubPublisher:
                     sessions=sessions,
                     stage_tree=stage_tree,
                     workflow_url=f"../../assets/targets/{slug}/main.toml",
+                    export_url="export.zip",
+                    is_fat_export=is_fat_export,
+                    reprocess_url=reprocess_url,
+                    processing_citation=processing_citation,
+                    session_citations=session_citations,
                 )
                 (posts / page_name).write_text(post)
                 index_targets.append(

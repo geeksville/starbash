@@ -47,6 +47,8 @@ pyqt6 = "^6.10.1"
 # shims it, but the stub loss makes 6.12.1 a broken wheel for this project).
 pyside6 = ">=6.11.2,<6.12.1"
 graxpert = {version = "^3.2.0a3", extras = ["cpuonly"]}
+pillow = ">=11.3.0"
+requests = ">=2.32.5"
 
 [tool.poetry.group.dev.dependencies]
 pytest = ">=8.4.2,<10.0.0"

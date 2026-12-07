@@ -1,5 +1,7 @@
-# About the target and processing. This file is regenerated each processing run.
+# About the target and processing. This file is regenerated each processing run
+# (user edits to [about].imported and [export].fat are preserved).
 [about]
+imported = false
 summary = """
 ## Processing summary
 
@@ -12,3 +14,6 @@ summary = """
 target.id = "$target"
 target.ra = "$target_ra"
 target.dec = "$target_dec"
+
+[export]
+fat = false

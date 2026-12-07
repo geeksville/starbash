@@ -36,6 +36,12 @@ class SettingsPage(Page):
         self._name.setPlaceholderText("Used for attribution in generated images")
         self._email = QLineEdit()
         self._email.setPlaceholderText("Optional, for attribution and support")
+        self._website = QLineEdit()
+        self._website.setPlaceholderText(
+            "Optional, defaults to your GitHub Pages site if published"
+        )
+        self._license = QLineEdit()
+        self._license.setPlaceholderText("Optional, e.g. CC-BY-4.0")
         self._auto_reindex = QCheckBox("Scan my image folders before each processing run")
         self._analytics = QCheckBox("Send anonymous crash reports and usage data")
         self._include_email = QCheckBox("Include my email with crash reports")
@@ -43,6 +49,8 @@ class SettingsPage(Page):
         form = QFormLayout()
         form.addRow("Name", self._name)
         form.addRow("Email", self._email)
+        form.addRow("Website", self._website)
+        form.addRow("License", self._license)
         form.addRow("Indexing", self._auto_reindex)
         form.addRow("Analytics", self._analytics)
         form.addRow("", self._include_email)
@@ -72,6 +80,8 @@ class SettingsPage(Page):
         repo = self.sb.user_repo
         self._name.setText(str(repo.get("user.name", "") or ""))
         self._email.setText(str(repo.get("user.email", "") or ""))
+        self._website.setText(str(repo.get("user.website", "") or ""))
+        self._license.setText(str(repo.get("user.license", "") or ""))
         self._auto_reindex.setChecked(auto_reindex_enabled(repo))
         self._analytics.setChecked(analytics_enabled(repo))
         self._include_email.setChecked(analytics_include_user(repo))
@@ -80,6 +90,8 @@ class SettingsPage(Page):
         repo = self.sb.user_repo
         repo.set("user.name", self._name.text().strip())
         repo.set("user.email", self._email.text().strip())
+        repo.set("user.website", self._website.text().strip())
+        repo.set("user.license", self._license.text().strip())
         repo.set("reindex.auto", self._auto_reindex.isChecked())
         repo.set("analytics.enabled", self._analytics.isChecked())
         repo.set("analytics.include_user", self._include_email.isChecked())

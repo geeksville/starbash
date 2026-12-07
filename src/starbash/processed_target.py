@@ -505,6 +505,7 @@ class ProcessedTarget:
             assert about_path is not None and sessions_path is not None
             self.about_path = about_path
             self.sessions_path = sessions_path
+            self._about_existed_on_init = self.about_path.exists()
             self.about_config = self._load_metadata_file(self.about_path, "target/processed/about")
             self.sessions_config = self._load_metadata_file(
                 self.sessions_path, "target/processed/sessions"
@@ -512,6 +513,7 @@ class ProcessedTarget:
         else:
             self.about_path = None
             self.sessions_path = None
+            self._about_existed_on_init = False
             self.about_config = tomlkit.document()
             self.sessions_config = tomlkit.document()
 
@@ -672,18 +674,28 @@ class ProcessedTarget:
             for key in ("start", "end", "filter", "imagetyp", "object", "telescop")
         )
 
-    def set_import_info(self, *, source_dir: str, target: str, channels: dict[str, str]) -> None:
+    def set_import_info(
+        self,
+        *,
+        source_dir: str | None = None,
+        source_url: str | None = None,
+        target: str,
+        channels: dict[str, str],
+    ) -> None:
         """Record the ``[imported]`` block naming where this target came from.
 
         Written by ``sb import``; persists with ``main.toml`` at :meth:`close`,
         so a reprocess can re-verify the canonical mapping (doc/plans/import.md
-        §4 D6).  No-op on a read-only open.  (Named ``[imported]`` rather than
-        ``[import]`` because toml_repo reserves ``import`` for TOML imports.)
+        §4 D6, §12.2). No-op on a read-only open. (Named ``[imported]`` rather
+        than ``[import]`` because toml_repo reserves ``import`` for TOML imports.)
         """
         if self.read_only:
             return
         table = self.repo.get("imported", default=tomlkit.table(), do_create=True)
-        table["source_dir"] = source_dir
+        if source_dir is not None:
+            table["source_dir"] = source_dir
+        if source_url is not None:
+            table["source_url"] = source_url
         table["target"] = target
         table["channels"] = channels
 
@@ -778,12 +790,70 @@ class ProcessedTarget:
             overrides["earliest_date"] = "N/A"
             overrides["latest_date"] = "N/A"
 
+        # Preserve user-controlled / persistent fields from existing about.toml (paired with main.toml)
+        prior_about = (
+            self.about_config
+            if isinstance(self.about_config, TOMLDocument)
+            else self._read_or_template(self.about_path, "target/processed/about")
+        )
+        prior_about_section = prior_about.get("about", {}) if isinstance(prior_about, dict) else {}
+        prior_export_section = (
+            prior_about.get("export", {}) if isinstance(prior_about, dict) else {}
+        )
+        has_imported_block = bool(self.import_info())
+        is_imported = (
+            bool(
+                prior_about_section.get("imported", False)
+                if isinstance(prior_about_section, dict)
+                else False
+            )
+            or has_imported_block
+        )
+        if (
+            getattr(self, "_about_existed_on_init", False)
+            and isinstance(prior_export_section, dict)
+            and "fat" in prior_export_section
+        ):
+            is_fat_export = bool(prior_export_section.get("fat"))
+        else:
+            is_fat_export = is_imported
+
         report_toml = toml_from_template("target/processed/about", overrides=overrides)
         report_toml = self._as_toml_document(report_toml)
 
         about = cast(Table, report_toml["about"])
+        about["imported"] = is_imported
         about["generated_at"] = datetime.now(UTC).isoformat().replace("+00:00", "Z")
         about["schema_version"] = 1
+
+        export_table = report_toml.get("export")
+        if not isinstance(export_table, Table):
+            export_table = tomlkit.table()
+            report_toml["export"] = export_table
+        export_table["fat"] = is_fat_export
+
+        # Populate [processing.citation] in about.toml from configured user info.
+        from starbash.citation import build_user_citation
+
+        target_title = str(overrides.get("target") or "").strip()
+        if not target_title or target_title == "N/A":
+            target_title = self.name.name
+        user_repo = getattr(getattr(self.p, "sb", None), "user_repo", None)
+        processing_citation = (
+            build_user_citation(
+                user_repo,
+                target_name=target_title,
+                title=target_title,
+                message="If you use this image, please cite it using these metadata.",
+            )
+            if user_repo is not None
+            else {}
+        )
+        if processing_citation:
+            proc_table = tomlkit.table()
+            proc_table["citation"] = tomlkit.item(processing_citation)
+            report_toml["processing"] = proc_table
+
         sessions = tomlkit.aot()
         for info in self.sessions_info:
             session = tomlkit.table()
@@ -816,6 +886,19 @@ class ProcessedTarget:
                 for key in ("stages", "masters"):
                     if key in source_session:
                         session[key] = source_session[key]
+                citation = source_session.get("citation")
+                if isinstance(citation, dict) and citation:
+                    session["citation"] = tomlkit.item(citation)
+            if "citation" not in session and not is_imported and user_repo is not None:
+                session_citation = build_user_citation(
+                    user_repo,
+                    target_name=target_title,
+                    title=target_title,
+                    message="If you use this dataset, please cite it using these metadata.",
+                    include_version=False,
+                )
+                if session_citation:
+                    session["citation"] = tomlkit.item(session_citation)
             sessions.append(session)
 
         self.about_config = report_toml

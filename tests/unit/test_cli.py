@@ -613,6 +613,20 @@ def test_user_email_command(setup_test_environment):
     assert "User email set to: test@example.com" in result.stdout
 
 
+def test_user_website_command(setup_test_environment):
+    """Test 'starbash user website' command."""
+    result = runner.invoke(app, ["user", "website", "https://example.com"])
+    assert result.exit_code == 0
+    assert "User website set to: https://example.com" in result.stdout
+
+
+def test_user_license_command(setup_test_environment):
+    """Test 'starbash user license' command."""
+    result = runner.invoke(app, ["user", "license", "CC-BY-4.0"])
+    assert result.exit_code == 0
+    assert "User license set to: CC-BY-4.0" in result.stdout
+
+
 def test_user_analytics_command(setup_test_environment):
     """Test 'starbash user analytics' command - should not crash."""
     # Test enabling analytics
@@ -628,34 +642,44 @@ def test_user_analytics_command(setup_test_environment):
 
 def test_user_setup_command(setup_test_environment):
     """Test 'starbash user setup' command with interactive prompts."""
-    # Test with full input
-    result = runner.invoke(app, ["user", "setup"], input="John Doe\njohn@example.com\ny\nn\n")
+    # Test with full input (name, email, website, license, include_email, create_masters)
+    result = runner.invoke(
+        app,
+        ["user", "setup"],
+        input="John Doe\njohn@example.com\nhttps://example.com\nCC-BY-4.0\ny\nn\n",
+    )
     assert result.exit_code == 0
     assert "Basic setup is complete" in result.stdout
     assert "Name set to: John Doe" in result.stdout
     assert "Email set to: john@example.com" in result.stdout
+    assert "Website set to: https://example.com" in result.stdout
+    assert "License set to: CC-BY-4.0" in result.stdout
     assert "Email will be included with crash reports" in result.stdout
 
 
 def test_user_setup_command_skip_all(setup_test_environment):
     """Test 'starbash user setup' command skipping all questions."""
     # Test with empty input (skip everything)
-    result = runner.invoke(app, ["user", "setup"], input="\n\nn\nn\n")
+    result = runner.invoke(app, ["user", "setup"], input="\n\n\n\nn\nn\n")
     assert result.exit_code == 0
     assert "Basic setup is complete" in result.stdout
     assert "Skipped name" in result.stdout
     assert "Skipped email" in result.stdout
+    assert "Skipped website" in result.stdout
+    assert "Skipped license" in result.stdout
     assert "Email will NOT be included with crash reports" in result.stdout
 
 
 def test_user_setup_command_partial(setup_test_environment):
     """Test 'starbash user setup' command with partial input."""
     # Test with only name provided
-    result = runner.invoke(app, ["user", "setup"], input="Jane Smith\n\nn\nn\n")
+    result = runner.invoke(app, ["user", "setup"], input="Jane Smith\n\n\n\nn\nn\n")
     assert result.exit_code == 0
     assert "Basic setup is complete" in result.stdout
     assert "Name set to: Jane Smith" in result.stdout
     assert "Skipped email" in result.stdout
+    assert "Skipped website" in result.stdout
+    assert "Skipped license" in result.stdout
     assert "Email will NOT be included with crash reports" in result.stdout
 
 

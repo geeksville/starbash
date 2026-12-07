@@ -305,3 +305,83 @@ def test_publisher_shows_target_coordinates(tmp_path):
 
     post = (tmp_path / "site" / "targets" / "m-42.md").read_text()
     assert "**Coordinates:** RA 05 35 17.3 / Dec -05 23 28" in post
+
+
+def test_publisher_generates_non_fat_and_fat_export_zip_with_attribution(tmp_path):
+    """Non-fat exports contain only .starbash/*.toml; fat exports also include stacked*.fits."""
+    import zipfile
+
+    processed = tmp_path / "processed"
+    # Target 1: non-fat local target (has logs and derived FITS that must be excluded)
+    local_target = processed / "M 42"
+    local_meta = local_target / ".starbash"
+    local_meta.mkdir(parents=True)
+    (local_meta / "main.toml").write_text('[repo]\nkind = "processed-target"\n')
+    (local_meta / "about.toml").write_text(
+        "[about]\nimported = false\n"
+        '[target]\nid = "M 42"\n'
+        "[export]\nfat = false\n"
+        '[processing.citation]\ncff-version = "1.2.0"\nmessage = "Cite"\n'
+        'url = "https://example.com/m42"\nlicense = "CC-BY-4.0"\n'
+        '[[processing.citation.authors]]\ngiven-names = "Kevin"\nfamily-names = "Hester"\n'
+    )
+    (local_meta / "sessions.toml").write_text(
+        '[[sessions]]\ndate = "2026-08-31"\nframes = []\n'
+        '[sessions.citation]\ncff-version = "1.2.0"\nmessage = "Cite data"\n'
+        'url = "https://collector.example"\n'
+        '[[sessions.citation.authors]]\nname = "Collector"\n'
+    )
+    (local_meta / "starbash.log").write_text("secret local log")
+    (local_meta / "run-log.toml").write_text("[run]\n")
+    (local_target / "stacked.fits").write_bytes(b"stacked")
+    (local_target / "M 42.jpg").write_bytes(b"jpeg")
+
+    # Target 2: fat imported target
+    fat_target = processed / "ngc281"
+    fat_meta = fat_target / ".starbash"
+    fat_meta.mkdir(parents=True)
+    (fat_meta / "main.toml").write_text('[repo]\nkind = "processed-target"\n')
+    (fat_meta / "about.toml").write_text(
+        '[about]\nimported = true\n[target]\nid = "NGC 281"\n[export]\nfat = true\n'
+    )
+    (fat_meta / "sessions.toml").write_text("")
+    (fat_target / "stacked_Ha.fits").write_bytes(b"ha")
+    (fat_target / "crop_stacked_Ha.fits").write_bytes(b"derived-should-be-excluded")
+    (fat_target / "SHO.fits").write_bytes(b"derived-sho-should-be-excluded")
+
+    _publisher_for_user(tmp_path, "geeksville").publish()
+
+    site = tmp_path / "site"
+    non_fat_zip = site / "targets" / "m-42" / "export.zip"
+    fat_zip = site / "targets" / "ngc-281" / "export.zip"
+    assert non_fat_zip.exists()
+    assert fat_zip.exists()
+
+    with zipfile.ZipFile(non_fat_zip) as zf:
+        assert sorted(zf.namelist()) == [
+            ".starbash/about.toml",
+            ".starbash/main.toml",
+            ".starbash/sessions.toml",
+        ]
+
+    with zipfile.ZipFile(fat_zip) as zf:
+        assert sorted(zf.namelist()) == [
+            ".starbash/about.toml",
+            ".starbash/main.toml",
+            ".starbash/sessions.toml",
+            "stacked_Ha.fits",
+        ]
+
+    m42_post = (site / "targets" / "m-42.md").read_text()
+    assert "## Attribution & Export" in m42_post
+    assert "[Kevin Hester](https://example.com/m42)" in m42_post
+    assert "[Collector](https://collector.example)" in m42_post
+    assert "License: CC-BY-4.0" in m42_post
+    assert "export.zip" in m42_post
+    assert "starbash import --url" not in m42_post
+
+    ngc_post = (site / "targets" / "ngc-281.md").read_text()
+    assert (
+        "starbash import --url https://geeksville.github.io/starbash-public/targets/ngc-281/"
+        in ngc_post
+    )
