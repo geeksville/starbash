@@ -1,4 +1,4 @@
-# Plan: import pre-stacked FITS folders as processed targets
+# Plan: import (stage 1)  pre-stacked FITS folders as processed targets (I1)
 
 **Status:** Core + CLI implemented 2026-12-06 (`sb import <dir>`, `--list`,
 `--force`); rewritten from the original rough notes (commit `9cb7da7`,
@@ -423,3 +423,59 @@ sb import --list
   on the extracted folder.
 - **GUI** for import/export.
 - Recipe changes, `selection`/`reindex`/DB changes, master handling.
+
+# plan: import stage 2 (I2)
+
+main goals of this plan:
+* add export support (by generating zip files in the published github repo)
+* respecting attribution - by importing attribution data and marking generated fits/jpg/html with attribution info
+* cleanup import model - by making 'import --dir xxx' or 'import --url xxx' required usage
+* populate [processing.citation]  in about.toml instead of main.toml
+
+more details follow - try to reword this i2 plan to be through and call out questions that should be answered before implementation. during implementation it is important to update  documentation on usage and document the toml schema of the files in .starbash target dirs.
+
+## add export support
+
+we now want to add export support.  when publishing to github (or any other eventual publish target) - we generate a directory of markdown/html/jpg files for each target.  we now want to add a 'export.zip' file in that directory.
+
+some exports are 'fat' - containing all fits files from the processed target (enough so that someone who had this zip file could reprocess if necessary).  non fat exports only have the .starbash dir.  propose how to control this via a bool.  perhaps: in about.toml add an [export] node.  with a bool 'fat'.  if populated and true, do fat exports for this target.  
+
+when importing targets and generating about.toml default fat as true.  otherwise default false
+
+that zip file should contain at least:
+* .starbash - a directory of our toml config files for that target
+
+if fat it should also contain:
+* all the fits files from that processed target dir
+
+## respect attribution
+
+* when publishing to github have the templates include pretty markdown for processing and dataset attribution - with links if possible
+
+### processing attribution
+
+* when processing generate [processing.citation] in about.toml (not in main.toml - that was a mistake) based on the configured user info see @/doc/toml/example/processed-repo/example-ngc281.toml for example and link to the standards doc
+* add 'sb user website/licence' commands (similar to sb user email) to allow populating those user settings.  use this info in the processing citation
+* if the user has not set a website url, default to using the github publish url (if configured) would be used for that particular target. example: [dhttps://geeksville.github.io/starbash-public/targets/ic-1318b](https://geeksville.github.io/starbash-public/targets/ic-1318b/)
+* late in the processing for a target add a 'add attribution' operation that iterates through all fits and jpg files in the processed directory and adds ATTRPROC metadata.
+
+### dataset attribution
+
+we also want to credit whoever collected the raw images.
+
+* in the case of stacks generated locally by stack_* workflows - the attribution is the configured local user. add this data to [sessions.citation] in sessions.toml per the example provided.  also add this data to the stacked fits files as a ATTRSESS header.
+* in the dase of fits files that came in via 'import --dir/--url' try to look for metadata in the fits headers on any of the input files. if not found prompt the user to enter it (if the user provides an empty entry for a field don't populate it).  add this data to [sessions.citation] in sessions.toml per the example provided.
+
+### new metadata
+
+ATTRSESS and ATTRPROC is the packed json representation of [sessions.citation] and [processing.citation].  added as fits headers whenever possible.  
+
+for jpg files we add a single JSON UserComment exif header.  that json should be approximately { starbash = { version = x }, attribution = { session = ATTRSESS, processing = ATTRPROC }}
+
+## cleanup import model
+
+we currently treat 'imported' targets as kinda different from targets based on locally stacked data.  can we treat them more uniformly?  ie: during the initial import create a new directory in the processed repo.  that would allow imported targets to be reprocessed/published via our existing user flows.  no need for a special persisted list of imported targets.  thoughts on this?
+
+also i think we should change 'sb import <dirname>':
+* to 'sb import --dir <dirname>'.  this version of import looks in the specified dir for fits files for an import
+* 'sb import --url xxx' tries to do an http get of xxx/export.zip (ie to fetch an exported target from someone else).  the contents of that zio (if it is fat) can be used to create a new imported target on the local machine.  btw when generating the github markdown for a 'fat' target include pretty verbage saying approximately 'you can reprocess this target as you wish by running 'starbash import --url xxx'

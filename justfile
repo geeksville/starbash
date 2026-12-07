@@ -60,6 +60,7 @@ use-standard-recipes:
 
 # configure for a developer (myself) with my name/email and local repos
 reinit-dev:
+    #!/usr/bin/env bash
     echo "Reiniting a developer config..."
     sb user name "Kevin Hester"
     sb user email "kevinh@geeksville.com"

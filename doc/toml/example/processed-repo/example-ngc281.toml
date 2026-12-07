@@ -82,15 +82,10 @@ master.flat = [
 master.dark = [""]
 master.bias = [""]
 
-[sessions.author]
+[sessions.citation]
 
-# The creator of this image session
-# (if not present this section will be auto generated at processing time)
-# this whole secion is auto copied from userprefs.sb.toml
-name = "Bob Dude"
-email = "foo@foo.com"
-website = "http://mydomain.com/astocruft"
-license = "Creative commons etc..."
+# The creator of this image data - ie who originally captured the images on a telescope
+# in the same format as [processing.citation] - see below
 
 
 
@@ -108,7 +103,7 @@ num-frames = 45                # Total number of times
 
 [processing.citation]
 
-# The creator of this image session
+# The user who processed this data
 # (if not present this section will be auto generated at processing time)
 # this whole secion is auto copied from userprefs.sb.toml
 # The format of this session is compatible with the Citation File Format (CFF)
@@ -116,6 +111,7 @@ num-frames = 45                # Total number of times
 # for details.
 # The only difference is to facilitate toml parsing we use an = sign instead of :
 # if/when .cff file exports are required we'll do that conversion then.
+# (if not present this section will be auto generated at processing time from userprefs)
 message = "If you use this image please cite it below.  I liked making it."
 cff-version = "1.2.0"
 title = "My Research Software"
@@ -123,6 +119,9 @@ version = "2.0.4"
 doi = "10.5281/zenodo.1234"
 date-released = "2017-12-18"
 url = "https://github.com/github-linguist/linguist"
+
+[processing.citation.contact]
+email = "mail@research-project.org"
 
 [[processing.citation.authors]]
 family-names = "Lisa"
