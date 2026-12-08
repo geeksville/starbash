@@ -1,5 +1,71 @@
 # Active Context
 
+## Current work focus — imported targets published a fabricated filter product (**fixed 2026-12-07**)
+
+The published page for `ngc281w` (created with `sb import`) claimed the sessions
+used an *"Optolong L-Ultimate 2-inch Dual-Band 3nm Ha+Oiii Filter"*, though the
+folder held three mono masters whose headers say `FILTER = 'H'`, `'O'`, `'S'`.
+
+- **Two layers.** (1) `sb import` cannot know the physical glass, so
+  `importing.py`'s `_NARROWBAND_FILTER_META = "HaOiii"` (a *recipe gate* for
+  `palette/*.toml`) was also written into each synthetic session's `filter` and
+  `metadata["FILTER"]`. (2) `defaults/starbash.toml`'s equipment catalog uses the
+  same generic alias as `fits.filter` for specific products — **two** Optolong
+  entries claim `HaOiii` — so `processed_target._collect_sessions_info()` →
+  `match_equipment()` (first-on-tie) resolved the fake value to the L-Ultimate
+  entry, vendor link and all. `about.toml`'s "Filters used" follows the same
+  field, so the summary read `HaOiii`.
+- **Fix (import-only, user's choice).** New `importing._report_filter()`:
+  a narrowband channel reports the channel itself (`Ha`/`OIII`/`Sii`); a
+  broadband plate reports its own `FILTER` header, else `None`.
+  `synthetic_sessions()` uses it for both `filter` and `metadata["FILTER"]`.
+  No catalog entry carries those values, so the equipment row falls back to the
+  plain `fits` value (`equipment_rows()`) with no vendor URL, and the summary now
+  reads `Filters used: Ha, OIII, Sii`. **The seed's
+  `default_metadata.FILTER = "HaOiii"` is untouched** — synthetic sessions are
+  reporting-only (`processing.py::_import_job` installs them in `finally`, after
+  the task graph is built), so processing behaviour is identical.
+- **Tests** (`tests/unit/test_importing.py`): the shape test now expects `Ha`;
+  new `test_synthetic_sessions_report_the_imported_channel` (trio →
+  `Ha/OIII/Sii` *and* the seed still `HaOiii`),
+  `test_reported_filter_does_not_claim_a_vendor_product` (loads the shipped
+  `starbash/defaults/starbash.toml`, asserts `match_equipment` yields no `url`),
+  plus broadband cases (`L` → `L`, missing header → `None`). `just lint` clean;
+  full suite 1621 passed / 1 skipped, with 4 **pre-existing** failures from the
+  uncommitted `starbash-recipes` bump (`d9d9359..7edf3f7 "make star merge more
+  subtle"`, which changed `post/merge_stars.toml`'s `stretch` default to 500 —
+  `test_tool.py::TestMergeStarsRecipe::test_parameter_default` and three
+  `test_broadband.py::TestMergeStarsBroadband` cases assert the old
+  `d9d9359` behaviour; neither test imports `starbash.importing`).
+- **Not done / left open.** The catalog ambiguity itself remains: a *real* duo
+  capture still resolves a generic `HaOiii`/`SiiOiii` metadata value to one
+  specific vendor product (m20/sh2-91 pages still link Optolong/Sharpstar) — the
+  user chose import-only scope. Existing imported targets keep their old
+  `sessions.toml`/`about.toml` until reprocessed. Reprocess is
+  `sb import --dir <target>` — **now honoured by the CLI** (fixed 2026-12-07):
+  `commands/imports.py::_import_from_dir` asks the new
+  `importing.has_imported_block()` (`.starbash/main.toml` with a non-empty
+  `[imported].channels`) and calls `Processing.run_import(dir)` directly, so a
+  finished folder is reprocessed **in place** — never re-scanned (`HOO.fits` has
+  `FILTER='mixed'`, `crop_stacked_Ha.fits` duplicates the `Ha` channel) and never
+  copied/disambiguated into a `_import1` duplicate. (`sb process auto` after
+  `sb select target <name>` reaches the same `run_import()` reprocess branch via
+  `_discover_imported_targets()`, and still works.)
+- **main.toml edits survive a reprocess** (verified on `ngc281w` by applying the
+  exact close-time writes to a parsed copy: **0 removed/changed lines**, 67 added
+  lines, all commented `[[stages.overrides]]` scaffolds for recipe parameters not
+  present when that file was written). Mechanisms: `ProcessedTarget._init_from_toml`
+  mutates the *loaded* document and toml_repo round-trips it byte-identically
+  (`write_config` skips the write when unchanged); `_set_default_stages` appends
+  only missing stages; `write_stage_overrides` skips any override `name` already
+  present (so an uncommented `value =` is never rewritten); `prune_empty_stages`
+  drops only nameless entries; `mark_used`'s `excluded=False` only reaches stages
+  that produced a task, and `select_stages`/`_stage_drop_reason` drop excluded
+  stages first — so user exclusions are never cleared. `mark_excluded` can only
+  *add* an `excluded = true` (output-file conflict loser). The import reprocess key
+  is stable (`ngc281w-2a13000b`), so the processing cache is reused rather than a
+  forced re-stack. Design record: `doc/plans/import.md` §4 D5.
+
 ## Current work focus — GraXpert in-process denoise cache leaks across targets (**fixed 2026-10-31**)
 
 The integration workflow's `sb process auto` failed a `grax-denoise` stage with

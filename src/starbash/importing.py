@@ -49,6 +49,7 @@ __all__ = [
     "disambiguate_target_name",
     "download_export_zip",
     "extract_export_zip",
+    "has_imported_block",
     "resolve_dataset_citation",
     "seed_rows",
     "synthetic_sessions",
@@ -131,6 +132,26 @@ class ImportedChannel:
     header: dict[str, Any]  #: cleaned FITS header (reporting + seed metadata)
     filter: str | None  #: the original ``FILTER`` header value
     filter_meta: str  #: pipeline-facing FILTER value (a known alias, for the palettes)
+
+
+def _report_filter(channel: ImportedChannel) -> str:
+    """The ``FILTER`` value a synthetic session should *report*.
+
+    This is deliberately not :attr:`ImportedChannel.filter_meta`: ``HaOiii`` is a
+    recipe gate (``palette/*.toml`` requires a duo filter), not a capture fact.
+    Reporting it made the equipment catalog resolve a real vendor product that
+    was never used for the frames — e.g. an imported folder of mono H/O/S masters
+    was published as an "Optolong L-Ultimate" target, because that entry's
+    ``fits.filter`` is the generic ``HaOiii`` alias (doc/plans/import.md §4 D5).
+
+    A narrowband channel therefore reports the channel it is (``Ha``/``OIII``/
+    ``Sii``); a broadband plate reports its own ``FILTER`` header when it has one,
+    else ``None`` (the alias for "no narrowband filter").
+    """
+    if channel.channel != "broadband":
+        return channel.channel
+    original = str(channel.filter).strip() if channel.filter is not None else ""
+    return original or "None"
 
 
 def channel_from_header(filter_value: str | None) -> str | None:
@@ -362,6 +383,34 @@ def channels_from_imported(
     return (channels, original_map) if channels else None
 
 
+def has_imported_block(import_dir: Path | str) -> bool:
+    """True when ``import_dir`` already *is* an imported target (ready to reprocess).
+
+    The authoritative marker is a ``.starbash/main.toml`` whose ``[imported]`` block
+    carries a channel map (doc/plans/import.md §4 D6).  ``sb import --dir`` uses this
+    to choose the reprocess path instead of re-scanning: a finished target folder
+    also holds generated outputs (``SHO.fits``, ``crop_stacked_Ha.fits``, ...) that
+    are not channels (§1).
+
+    A block without a channel map is *not* a reprocess: :meth:`channels_from_imported`
+    returns None for it and ``run_import`` falls back to a folder scan.
+    """
+    main_toml = Path(import_dir) / ".starbash" / "main.toml"
+    if not main_toml.exists():
+        return False
+    import tomlkit
+
+    try:
+        document = tomlkit.parse(main_toml.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 - a broken config is not a usable reprocess
+        return False
+    block = document.get("imported")
+    if not isinstance(block, dict):
+        return False
+    channels = block.get("channels")
+    return isinstance(channels, dict) and bool(channels)
+
+
 def canonicalize(
     import_dir: Path | str, channels: list[ImportedChannel]
 ) -> tuple[list[Path], dict[str, str]]:
@@ -425,6 +474,10 @@ def synthetic_sessions(
     These feed ``about.toml`` / ``sessions.toml`` only; the pipeline itself runs
     with no sessions (doc/plans/import.md §4 D5).  Sessions without a usable
     ``DATE-OBS`` are omitted (reporting needs a sortable start).
+
+    ``filter`` / ``metadata["FILTER"]`` describe what was actually captured (see
+    :func:`_report_filter`), never the pipeline's synthetic duo gate — the seed's
+    ``default_metadata`` carries that separately.
     """
     sessions: list[dict[str, Any]] = []
     for ch in channels:
@@ -438,12 +491,13 @@ def synthetic_sessions(
         except (TypeError, ValueError):
             exptime = 0.0
         metadata = dict(header)
-        metadata["FILTER"] = ch.filter_meta
+        filter_name = _report_filter(ch)
+        metadata["FILTER"] = filter_name
         metadata["IMAGETYP"] = "light"
         session_row: dict[str, Any] = {
             "start": date_obs,
             "end": date_obs,
-            "filter": ch.filter_meta,
+            "filter": filter_name,
             "imagetyp": "light",
             "object": header.get("OBJECT"),
             "telescop": header.get("TELESCOP") or "",

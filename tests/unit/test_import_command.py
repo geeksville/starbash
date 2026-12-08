@@ -550,3 +550,76 @@ class TestImportCommandCli:
             proc.run_all_stages()
 
         assert [p.name for p in called_dirs] == ["ngc281w"]
+
+    def test_import_dir_reprocesses_a_finished_target_in_place(
+        self,
+        setup_test_environment,
+        mock_analytics,
+        fake_tools,
+        processed_repo,
+        monkeypatch,
+    ):
+        """``sb import --dir`` on an imported target reprocesses it; it never re-scans."""
+        from starbash.processing import Processing
+
+        target = processed_repo / "ngc281w"
+        target.mkdir()
+        write_fits(target / "stacked_Ha.fits", filt="H")
+        write_fits(target / "stacked_OIII.fits", filt="O")
+        write_fits(target / "stacked_Sii.fits", filt="S")
+        # Outputs a finished folder carries: FILTER='mixed' / no channel hint, so a
+        # rescan would prompt, and the duplicate `_Ha` files would collide.
+        write_fits(target / "HOO.fits", filt="mixed")
+        write_fits(target / "crop_stacked_Ha.fits", filt="H")
+        (target / ".starbash").mkdir()
+        (target / ".starbash" / "main.toml").write_text(
+            tomlkit.dumps(
+                {
+                    "repo": {"kind": "processed-target"},
+                    "imported": {
+                        "source_dir": str(target),
+                        "target": "ngc281w",
+                        "channels": {
+                            "Ha": "stacked_Ha.fits",
+                            "OIII": "stacked_OIII.fits",
+                            "Sii": "stacked_Sii.fits",
+                        },
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        (target / ".starbash" / "sessions.toml").write_text(
+            '[[sessions]]\nstart = "2026-10-29T00:14:21"\n[sessions.citation]\n'
+            'cff-version = "1.2.0"\nmessage = "Cite me"\nlicense = "CC0-1.0"\n'
+            '[[sessions.citation.authors]]\nname = "RemoteUser"\n',
+            encoding="utf-8",
+        )
+
+        def no_rescan(*args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("a reprocess must not re-scan the target folder")
+
+        monkeypatch.setattr("starbash.commands.imports.detect_channels", no_rescan)
+        monkeypatch.setattr(Processing, "_run_all_tasks", lambda self, tasks, prune=True: [])
+
+        runner = CliRunner(env={"NO_COLOR": "1", "TERM": "dumb"})
+        result = runner.invoke(app, ["import", "--dir", str(target)])
+        assert result.exit_code == 0, result.output
+        assert "Reprocessing imported target" in result.output
+
+        # Reprocessed in place: no duplicate target, and the recorded map survives.
+        assert not (processed_repo / "ngc281w_import1").exists()
+        main_doc: Any = tomlkit.parse(
+            (target / ".starbash" / "main.toml").read_text(encoding="utf-8")
+        )
+        assert main_doc["imported"]["channels"]["Ha"] == "stacked_Ha.fits"
+        assert Path(str(main_doc["imported"]["source_dir"])).resolve() == target.resolve()
+        about_doc: Any = tomlkit.parse(
+            (target / ".starbash" / "about.toml").read_text(encoding="utf-8")
+        )
+        assert about_doc["about"]["imported"] is True
+        # The recorded dataset citation was reused rather than re-prompted.
+        sessions_doc: Any = tomlkit.parse(
+            (target / ".starbash" / "sessions.toml").read_text(encoding="utf-8")
+        )
+        assert sessions_doc["sessions"][0]["citation"]["authors"][0]["name"] == "RemoteUser"

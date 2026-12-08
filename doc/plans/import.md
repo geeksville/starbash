@@ -37,10 +37,20 @@ imports/ngc281/
 
 - **Import ⇒ first run.** One command does the canonicalisation *and* the auto
   run (the draft's headline requirement, re-confirmed by the follow-up).
-- **Reprocess.** Re-running `sb import <dir>` on a dir that already has
+- **Reprocess.** Re-running `sb import --dir <dir>` on a dir that already has
   `.starbash/` is a reprocess: it re-verifies the canonical files, then lets the
   ordinary doit up-to-date machinery skip whatever hasn't changed (`--force`
-  rebuilds everything, as elsewhere).
+  rebuilds everything, as elsewhere). **Honoured by the CLI as of 2026-12-07**:
+  `commands/imports.py::_import_from_dir` asks `importing.has_imported_block()`
+  (a `.starbash/main.toml` with a non-empty `[imported].channels` map) and, if it
+  is an import, calls `Processing.run_import(dir)` directly — no `detect_channels()`
+  scan, no copy, no `disambiguate_target_name()`. That matters because a finished
+  folder also holds generated outputs (`HOO.fits` has `FILTER='mixed'`,
+  `crop_stacked_Ha.fits` duplicates the `Ha` channel), which a scan would prompt
+  on and then fail over. The reprocess happens **in place** (as `run_import()` in
+  the discovery path already does), so a target living outside the `processed`
+  repo is reprocessed where it is. A plain processed target (no `[imported]`
+  block) still takes the scan/copy path — that is what a fresh import folder is.
 - **Recipes trigger unchanged.** `palette/sho.toml`, `hoo.toml`,
   `broadband.toml` and the whole crop → background → deblur/denoise → palette →
   starnet → veralux → merge_stars → thumbnail chain fire off the imported files
@@ -219,13 +229,27 @@ HOO/SHO-synthetic-green correctly.
 A normal run's `about.toml`/`sessions.toml` are generated from
 `self.p.sessions` (`_collect_sessions_info`, `processed_target.py:812`). For an
 import we build one synthetic `SessionRow` per canonical channel file (from the
-read headers: `start=end=DATE-OBS`, `filter=HaOiii/SiiOiii`, `imagetyp="light"`,
-`object=OBJECT`, `num_images=1`, `exptime=EXPTIME`, `telescop/instrument`,
-plus `metadata` carrying the rest). These rows feed **reporting only** —
+read headers: `start=end=DATE-OBS`, `imagetyp="light"`, `object=OBJECT`,
+`num_images=1`, `exptime=EXPTIME`, `telescop/instrument`, plus `metadata`
+carrying the rest). These rows feed **reporting only** —
 `self.p.sessions` stays `[]` for the pipeline itself, so no `light_*` stage
 schedules a task and nothing queries the DB. One cosmetic gap: `frames` lists in
 `sessions.toml` stay empty (no `get_session_images` rows exist); acceptable for
 v1, noted in §10.
+
+The reported `filter` is **not** the D4 duo gate. `HaOiii`/`None` exist only so
+the palettes' `requires` filters accept the seed; a session reporting them claims
+a capture fact the import cannot know. Worse, `HaOiii`/`SiiOiii` are the generic
+alias *values* that `defaults/starbash.toml`'s equipment catalog uses as
+`fits.filter` for specific products (two Optolong entries both claim `HaOiii`),
+so `_collect_sessions_info` → `match_equipment()` resolved an imported folder of
+mono H/O/S masters to an "Optolong L-Ultimate" target in the published page.
+`_report_filter()` (corrected 2026-12-07) therefore reports the channel itself
+(`Ha`/`OIII`/`Sii`) for a narrowband channel, and a broadband plate's own
+`FILTER` header (else `None`). No catalog entry carries those channel values, so
+the equipment row falls back to the plain value with no vendor link. `about.toml`'s
+"Filters used" follows the same field, so an import now reads `Ha, OIII, Sii`.
+The seed's `default_metadata.FILTER = "HaOiii"` (D4) is untouched.
 
 ### D6 — Registry + `[import]` block for reprocess/discovery
 

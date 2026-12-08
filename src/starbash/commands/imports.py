@@ -5,6 +5,13 @@ files, copies them into a target folder inside the configured ``processed``
 repository, writes ``.starbash/`` inside that target folder, and runs the
 initial auto-processing pipeline.
 
+Pointing ``--dir`` at a folder that already carries ``.starbash/main.toml`` with
+its ``[imported]`` channel map is a **reprocess**: that folder *is* the processed
+target, so it is neither re-scanned nor copied (a finished folder also holds
+generated outputs such as ``SHO.fits``/``crop_stacked_Ha.fits``, which are not
+channels) and the ordinary up-to-date machinery skips unchanged stages
+(doc/plans/import.md §1).
+
 ``sb import --url <url>`` fetches ``<url>/export.zip`` from a published Starbash
 target (if it is a fat export containing FITS data), unpacks it into the
 ``processed`` repository, and runs the pipeline locally.
@@ -14,7 +21,7 @@ from __future__ import annotations
 
 import tempfile
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 
@@ -28,6 +35,7 @@ from starbash.importing import (
     disambiguate_target_name,
     download_export_zip,
     extract_export_zip,
+    has_imported_block,
     resolve_dataset_citation,
 )
 from starbash.processing import Processing
@@ -49,11 +57,49 @@ def _processed_repo_root(sb: Starbash) -> Path:
     return root
 
 
+def _run_import(
+    sb: Starbash,
+    target_dir: Path,
+    *,
+    force: bool,
+    channels_override: tuple[list[Any], dict[str, str]] | None = None,
+    dataset_citation: dict[str, Any] | None = None,
+    source_dir: str | None = None,
+    source_url: str | None = None,
+    prompt_attribution: bool = True,
+) -> None:
+    """Run the import/reprocess pipeline over ``target_dir`` under the live view."""
+    view = ProcessingView.for_console("Import", console)
+    with view, Processing(sb) as proc:
+        proc.run_import(
+            target_dir,
+            force=force,
+            channels_override=channels_override,
+            dataset_citation=dataset_citation,
+            source_dir=source_dir,
+            source_url=source_url,
+            prompt_attribution=prompt_attribution,
+        )
+        view.finish()
+
+
 def _import_from_dir(sb: Starbash, source_dir: Path, *, force: bool) -> None:
-    """Import pre-stacked FITS from ``source_dir`` into the ``processed`` repo."""
+    """Import pre-stacked FITS from ``source_dir`` into the ``processed`` repo.
+
+    A folder that is already an imported target (``.starbash/main.toml`` with its
+    ``[imported]`` channel map) is **reprocessed in place** rather than scanned and
+    copied: ``Processing.run_import()`` rebuilds the channels from that recorded map,
+    so the generated outputs a finished folder holds are never mistaken for channels
+    (doc/plans/import.md §1, §4 D6).
+    """
     source_dir = source_dir.expanduser().resolve()
     if not source_dir.is_dir():
         raise UserHandledError(f"Import folder does not exist: {source_dir}")
+
+    if has_imported_block(source_dir):
+        console.print(f"[green]Reprocessing imported target: {source_dir}[/green]")
+        _run_import(sb, source_dir, force=force)
+        return
 
     processed_root = _processed_repo_root(sb)
     channels = detect_channels(source_dir)
@@ -70,16 +116,14 @@ def _import_from_dir(sb: Starbash, source_dir: Path, *, force: bool) -> None:
     original_map = {ch.channel: ch.source.name for ch in channels}
     copy_channels_to_target(channels, target_dir, attrsess=dataset_citation or None)
 
-    view = ProcessingView.for_console("Import", console)
-    with view, Processing(sb) as proc:
-        proc.run_import(
-            target_dir,
-            force=force,
-            channels_override=(channels, original_map),
-            dataset_citation=dataset_citation,
-            source_dir=str(source_dir),
-        )
-        view.finish()
+    _run_import(
+        sb,
+        target_dir,
+        force=force,
+        channels_override=(channels, original_map),
+        dataset_citation=dataset_citation,
+        source_dir=str(source_dir),
+    )
 
 
 def _import_from_url(sb: Starbash, url: str, *, force: bool) -> None:
@@ -90,15 +134,7 @@ def _import_from_url(sb: Starbash, url: str, *, force: bool) -> None:
         download_export_zip(url, zip_path)
         target_dir, _target_name, _fits_files = extract_export_zip(zip_path, processed_root)
 
-    view = ProcessingView.for_console("Import", console)
-    with view, Processing(sb) as proc:
-        proc.run_import(
-            target_dir,
-            force=force,
-            source_url=url,
-            prompt_attribution=False,
-        )
-        view.finish()
+    _run_import(sb, target_dir, force=force, source_url=url, prompt_attribution=False)
 
 
 @app.callback(invoke_without_command=True)

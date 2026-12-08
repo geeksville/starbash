@@ -14,6 +14,7 @@ from starbash.importing import (
     channel_from_name,
     default_metadata,
     detect_channels,
+    has_imported_block,
     seed_rows,
     synthetic_sessions,
 )
@@ -231,12 +232,88 @@ class TestSeedAndSessions:
         assert len(sessions) == 1
         session = sessions[0]
         assert session["imagetyp"] == "light"
-        assert session["filter"] == "HaOiii"
+        assert session["filter"] == "Ha"
         assert session["num_images"] == 1
         assert session["exptime"] == 300.0
         assert session["metadata"]["IMAGETYP"] == "light"
-        assert session["metadata"]["FILTER"] == "HaOiii"
+        assert session["metadata"]["FILTER"] == "Ha"
+
+    def test_synthetic_sessions_report_the_imported_channel(self, tmp_path):
+        """Report the captured channel, not the pipeline's synthetic duo gate."""
+        trio(tmp_path)
+        channels = detect_channels(tmp_path)
+        sessions = synthetic_sessions(channels)
+        assert [session["filter"] for session in sessions] == ["Ha", "OIII", "Sii"]
+        assert [session["metadata"]["FILTER"] for session in sessions] == ["Ha", "OIII", "Sii"]
+        # …while the seed the recipes gate on is unchanged (doc/plans/import.md §4 D4).
+        assert default_metadata(channels)["FILTER"] == "HaOiii"
+
+    def test_reported_filter_does_not_claim_a_vendor_product(self, tmp_path):
+        """A reported import filter must not match a catalog entry (no Optolong link)."""
+        import importlib.resources
+        from typing import Any, cast
+
+        import tomlkit
+
+        from starbash.report import match_equipment
+
+        document = tomlkit.parse(
+            importlib.resources.files("starbash.defaults").joinpath("starbash.toml").read_text()
+        )
+        catalog = cast(Any, document["equipment"])
+
+        trio(tmp_path)
+        for session in synthetic_sessions(detect_channels(tmp_path)):
+            matched = match_equipment(session["metadata"], catalog)
+            assert "url" not in matched["filter"]
+            assert matched["filter"]["fits"]["filter"] == session["filter"]
+
+    def test_synthetic_sessions_broadband_reports_its_own_filter(self, tmp_path):
+        write_fits(tmp_path / "m33_L.fit", filt="L", obj="M33")
+        sessions = synthetic_sessions(detect_channels(tmp_path))
+        assert sessions[0]["filter"] == "L"
+        assert sessions[0]["metadata"]["FILTER"] == "L"
+
+    def test_synthetic_sessions_broadband_without_filter_reports_none(self, tmp_path):
+        write_fits(tmp_path / "plate.fit", filt=None)
+        sessions = synthetic_sessions(detect_channels(tmp_path))
+        assert sessions[0]["filter"] == "None"
 
     def test_synthetic_sessions_skip_undated_files(self, tmp_path):
         channel = self._channel(tmp_path / "stacked_Ha.fits", {})
         assert synthetic_sessions([channel]) == []
+
+
+class TestHasImportedBlock:
+    """``sb import --dir`` treats a finished target as a reprocess (plan §1)."""
+
+    def _main_toml(self, root: Path, body: str) -> None:
+        (root / ".starbash").mkdir(parents=True, exist_ok=True)
+        (root / ".starbash" / "main.toml").write_text(body, encoding="utf-8")
+
+    def test_true_for_a_recorded_import(self, tmp_path):
+        self._main_toml(
+            tmp_path,
+            '[repo]\nkind = "processed-target"\n[imported]\nsource_dir = "/x"\n'
+            'target = "ngc281w"\n[imported.channels]\nHa = "NGC 281 Ha.fit"\n',
+        )
+        assert has_imported_block(tmp_path) is True
+
+    def test_false_without_a_config(self, tmp_path):
+        assert has_imported_block(tmp_path) is False
+
+    def test_false_for_a_plain_processed_target(self, tmp_path):
+        # A normal target has .starbash/main.toml but no [imported] block.
+        self._main_toml(tmp_path, '[repo]\nkind = "processed-target"\n[[stages]]\nname = "crop"\n')
+        assert has_imported_block(tmp_path) is False
+
+    def test_false_without_a_channel_map(self, tmp_path):
+        # run_import() would fall back to a folder scan, so this is not a reprocess.
+        self._main_toml(
+            tmp_path, '[imported]\nsource_dir = "/x"\ntarget = "ngc281w"\n[imported.channels]\n'
+        )
+        assert has_imported_block(tmp_path) is False
+
+    def test_false_for_an_unparseable_config(self, tmp_path):
+        self._main_toml(tmp_path, "this is [[[ not toml\n")
+        assert has_imported_block(tmp_path) is False

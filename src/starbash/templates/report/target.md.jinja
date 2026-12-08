@@ -19,20 +19,6 @@ description: {{ description | default('Processed Starbash target.', true) | tojs
 ![{{ target.name }}]({{ image }})
 {% endfor %}
 
-## Workflow
-
-{% if stage_tree %}
-
-The stages used to process this target, with each stage's parameters:
-
-{{ stage_tree }}
-
-{% endif %}
-
-{% if workflow_url %}
-[View processing workflow]({{ workflow_url }})
-{% endif %}
-
 {% if processing_citation or session_citations or export_url %}
 ## Attribution & Export
 
@@ -58,6 +44,20 @@ Anyone can download and reprocess this target as they wish by running:
 starbash import --url {{ reprocess_url | default('<this-target-url>', true) }}
 ```
 {% endif %}
+{% endif %}
+
+## Workflow
+
+{% if stage_tree %}
+
+The stages used to process this target, with each stage's parameters:
+
+{{ stage_tree }}
+
+{% endif %}
+
+{% if workflow_url %}
+[View processing workflow]({{ workflow_url }})
 {% endif %}
 
 ## Sessions
