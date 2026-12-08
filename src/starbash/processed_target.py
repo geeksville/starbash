@@ -748,48 +748,6 @@ class ProcessedTarget:
 
         overrides: dict[str, Any] = {}
 
-        # Gather some summary statistics
-        num_sessions = len(self.p.sessions)
-        total_num_images: int = 0
-        total_exposure_hours = 0.0
-        filters_used: set[str] = set()
-        observation_dates: list[str] = []
-
-        # Some fields should be the same for all sessions, so just grab them from the first one
-        if num_sessions > 0:
-            first_sess = self.p.sessions[0]
-            metadata = first_sess.get("metadata", {})
-            overrides["target"] = metadata.get("OBJECT", "N/A")
-            overrides["target_ra"] = metadata.get("OBJCTRA") or metadata.get("RA", "N/A")
-            overrides["target_dec"] = metadata.get("OBJCTDEC") or metadata.get("DEC", "N/A")
-
-        for sess in self.p.sessions:
-            num_images = sess.get("num_images", 0)
-            total_num_images += num_images
-            exptime = sess.get("exptime", 0.0)
-            exposure_hours = (num_images * exptime) / 3600.0
-            total_exposure_hours += exposure_hours
-
-            filter = sess.get("filter")
-            if filter:
-                filters_used.add(filter)
-
-            obs_date = sess.get("start")
-            if obs_date:
-                observation_dates.append(to_shortdate(obs_date))
-
-        overrides["num_sessions"] = num_sessions
-        overrides["total_exposure_hours"] = round(total_exposure_hours, 2)
-        overrides["filters_used"] = ", ".join(sorted(filters_used))
-        if observation_dates:
-            sorted_dates = sorted(observation_dates)
-            overrides["observation_dates"] = ", ".join(sorted_dates)
-            overrides["earliest_date"] = sorted_dates[0]
-            overrides["latest_date"] = sorted_dates[-1]
-        else:
-            overrides["earliest_date"] = "N/A"
-            overrides["latest_date"] = "N/A"
-
         # Preserve user-controlled / persistent fields from existing about.toml (paired with main.toml)
         prior_about = (
             self.about_config
@@ -817,6 +775,47 @@ class ProcessedTarget:
             is_fat_export = bool(prior_export_section.get("fat"))
         else:
             is_fat_export = is_imported
+
+        # Gather some summary statistics
+        num_sessions = len(self.p.sessions)
+        total_exposure_hours = 0.0
+        filters_used: set[str] = set()
+        observation_dates: list[str] = []
+
+        # Some fields should be the same for all sessions, so just grab them from the first one
+        if num_sessions > 0:
+            first_sess = self.p.sessions[0]
+            metadata = first_sess.get("metadata", {})
+            overrides["target"] = metadata.get("OBJECT", "N/A")
+            overrides["target_ra"] = metadata.get("OBJCTRA") or metadata.get("RA", "N/A")
+            overrides["target_dec"] = metadata.get("OBJCTDEC") or metadata.get("DEC", "N/A")
+
+        for sess in self.p.sessions:
+            num_images = sess.get("num_images", 0)
+            exptime = sess.get("exptime", 0.0)
+            total_exposure_hours += (num_images * exptime) / 3600.0
+
+            filter = sess.get("filter")
+            if filter:
+                filters_used.add(filter)
+
+            obs_date = sess.get("start")
+            if obs_date:
+                observation_dates.append(to_shortdate(obs_date))
+
+        # The summary is assembled here rather than left to the template's per-field
+        # placeholders, because the total-exposure line is only meaningful for a
+        # locally stacked target.  An imported dataset is a set of pre-stacked
+        # masters whose headers are not guaranteed to carry a usable exposure time
+        # (``importing.synthetic_sessions`` seeds ``exptime`` from the master's own
+        # ``EXPTIME`` and reports ``num_images = 1``), so the line is omitted for
+        # imported targets instead of publishing a number we cannot stand behind.
+        summary_lines = ["## Processing summary", "", f"- **Sessions:** {num_sessions}"]
+        if not is_imported:
+            summary_lines.append(f"- **Total exposure:** {round(total_exposure_hours, 2)} hours")
+        summary_lines.append(f"- **Filters used:** {', '.join(sorted(filters_used))}")
+        summary_lines.append(f"- **Observation dates:** {', '.join(sorted(observation_dates))}")
+        overrides["summary"] = "\n".join(summary_lines)
 
         report_toml = toml_from_template("target/processed/about", overrides=overrides)
         report_toml = self._as_toml_document(report_toml)

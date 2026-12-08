@@ -1,14 +1,11 @@
 # About the target and processing. This file is regenerated each processing run
 # (user edits to [about].imported and [export].fat are preserved).
+# [about].summary is assembled by ProcessedTarget._generate_report() and injected
+# below; its total-exposure line is omitted for imported targets.
 [about]
 imported = false
 summary = """
-## Processing summary
-
-- **Sessions:** $num_sessions
-- **Total exposure:** $total_exposure_hours hours
-- **Filters used:** $filters_used
-- **Observation dates:** $observation_dates
+$summary
 """
 
 target.id = "$target"

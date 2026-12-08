@@ -1,5 +1,35 @@
 # Active Context
 
+## Current work focus — imported targets no longer publish a fabricated total exposure (**fixed 2026-12-08**)
+
+The `ngc281w` page (created with `sb import`) listed **Total exposure: 0.25 hours** —
+a number the dataset cannot support. An imported target is a set of *pre-stacked*
+masters, and `importing.synthetic_sessions()` seeds each reporting-only session's
+`exptime` from that master's own `EXPTIME` with `num_images = 1`, so `num_images *
+exptime` is a single-frame header value, not a dataset total (that is where `0.25`
+came from).
+
+- **Fix.** `ProcessedTarget._generate_report()` now assembles `[about].summary`
+  itself (the `about.toml` template is down to one `$summary` placeholder) and
+  **omits the `- **Total exposure:** … hours` bullet when the target is imported**
+  (`is_imported`, previously computed *after* the overrides, moved above the summary
+  so the decision is available). Locally stacked targets are unchanged. The old
+  per-field template placeholders (`$num_sessions`, `$total_exposure_hours`,
+  `$filters_used`, `$observation_dates`) and the already-dead
+  `$earliest_date`/`$latest_date`/`total_num_images` were dropped.
+  Gotcha: a `$summary` written inside a template *comment* is substituted too, so
+  the template comment says "injected below" instead of naming the placeholder.
+- **Tests** (`tests/unit/test_about_summary.py`, 2, modelled on
+  `test_citation.py`'s real `Starbash`/`Processing` run): a local stack keeps
+  `- **Total exposure:** 0.25 hours`; an imported target (pre-written
+  `about.toml` `imported = true`) has no total-exposure line while Sessions,
+  Filters and Observation dates remain. `just lint` clean; 86 focused tests pass.
+- **Not done:** existing imported targets keep their current `about.toml` until
+  reprocessed (`sb import --dir <target>`, or `sb process auto` on the target).
+- **Unrelated, pre-existing:** `src/starbash/publish/github_service.py` was already
+  dirty in the working tree (rate-limiter log messages drop their `reason`
+  argument); untouched here.
+
 ## Current work focus — imported targets published a fabricated filter product (**fixed 2026-12-07**)
 
 The published page for `ngc281w` (created with `sb import`) claimed the sessions

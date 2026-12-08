@@ -40,7 +40,7 @@ Target summary, export settings, and processing attribution. Regenerated at the 
 | Key | Type | Purpose |
 |---|---|---|
 | `[about].imported` | bool | `true` when created via `sb import`; `false` for locally stacked targets. |
-| `[about].summary` | string | Markdown summary (session count, total exposure, filters, dates). |
+| `[about].summary` | string | Markdown summary (session count, total exposure, filters, dates). The total-exposure line is omitted for imported targets, whose pre-stacked masters need not carry a usable exposure time. |
 | `[about].generated_at` | string | UTC ISO-8601 timestamp of the last generation. |
 | `[about].schema_version` | int | Schema version (currently `1`). |
 | `[target].id` | string | Human-readable target identifier (FITS `OBJECT`). |
