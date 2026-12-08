@@ -232,8 +232,7 @@ class GitHubRateLimiter:
         """
         return self._pause_and_log(
             seconds,
-            "GitHub rate limit (%s); pausing uploads for %.0fs",
-            reason,
+            "GitHub rate limit pausing uploads for %.0fs",
             max(0.0, seconds),
         )
 
@@ -254,9 +253,8 @@ class GitHubRateLimiter:
             self._guesses += 1
         return self._pause_and_log(
             seconds,
-            "GitHub rate limit (%s) with no Retry-After; pausing uploads for %.0fs "
+            "GitHub rate limit with no Retry-After; pausing uploads for %.0fs "
             "(escalating, capped at %.0fs)",
-            reason,
             seconds,
             GITHUB_RATE_LIMIT_GUESS_WAITS[-1],
         )
