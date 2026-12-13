@@ -147,6 +147,32 @@ class TestBroadbandWorkDirectory:
         assert (work / "bkg_pp_light_s233_00002.fit").read_bytes() == b"plate"
         assert sequence.read_text().startswith("S ")
 
+    def test_fits_members_are_copied_as_fit(self, tmp_path: Path):
+        """A .fits member must not keep its suffix.
+
+        ``convert`` names its output ``<name>.fits``; given a source already
+        named ``.fits`` Siril replaces the file with a link to itself, and the
+        sequence then cannot load image 0 (the real calibrated lights are
+        ``.fits``). The copy is therefore always ``.fit``.
+        """
+        shared = tmp_path / "process"
+        shared.mkdir()
+        sequence = shared / "bkg_pp_light_s233_.seq"
+        sequence.write_text("S 'bkg_pp_light_s233_' 1 1 1 5 -1 6 0 0 0\n")
+        (shared / "bkg_pp_light_s233_00001.fits").write_bytes(b"tri")
+        plate = tmp_path / "stacked_Ha.fits"
+        plate.write_bytes(b"plate")
+
+        work, _, count = osc._prepare_broadband_sequence(sequence, plate)
+
+        assert count == 1
+        assert sorted(path.name for path in work.iterdir()) == [
+            "bkg_pp_light_s233_00001.fit",
+            "bkg_pp_light_s233_00002.fit",
+        ]
+        assert (work / "bkg_pp_light_s233_00001.fit").read_bytes() == b"tri"
+        assert (work / "bkg_pp_light_s233_00002.fit").read_bytes() == b"plate"
+
     def test_a_rewritten_header_does_not_copy_the_larger_set(self, tmp_path: Path):
         """The .seq header can claim frames that are dangling links.
 

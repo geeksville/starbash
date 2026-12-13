@@ -1,10 +1,38 @@
 # Broadband stars for a narrowband target
 
-Status: **phase 1–3 implemented 2026-10-28, not yet run on a real target.** The
-Siril command order below is the one a real 1.4.4 run accepted. Do not "simplify"
-it back to a single script: each split exists because the obvious order fails.
-(`private/processed/ngc7822/`). The expensive part of a full `sb process auto`
-is the existing dual-duo stack, so this plan must not force that to rerun.
+Status: **phase 1–3 implemented 2026-10-28; first real `sb process auto` on
+ngc7822 2026-12-13.** The Siril command order below is the one a real 1.4.4 run
+accepted. Do not "simplify" it back to a single script: each split exists
+because the obvious order fails. (`private/processed/ngc7822/`). The expensive
+part of a full `sb process auto` is the existing dual-duo stack, so this plan
+must not force that to rerun.
+
+## 2026-12-13 follow-up — a `.fits` member self-linked and `setref` failed
+
+The first real run died in `stack_broadband` at `setref`:
+
+```text
+FITS error: failed to find or open the following file: (ffopen)
+FITS error: bkg_pp_light_s233_00001.fits
+Error in line 6 ('setref'): invalid input sequence.
+```
+
+`_prepare_broadband_sequence()` copied each member preserving its source suffix
+(`{frame.suffix}`). The calibrated lights are **`.fits`**, and Siril's `convert`
+names its output `<name>.fits` — given a source already named that, Siril
+replaces the file with a **link to itself**. Every `.fits` member became an
+ELOOP symlink (`cat` → "Too many levels of symbolic links"), so the sequence
+`setref` loads had no readable image 0. The plate was already copied as `.fit`
+(the original comment's "the lights are .fit, so they survive" was an
+unenforced assumption), which is why only the lights broke.
+
+Fix: `_prepare_broadband_sequence()` now always copies members as `.fit`,
+whatever their source suffix, so `convert`'s output name always differs — the
+same reason the plate is `.fit`. Regression:
+`tests/unit/test_broadband.py::TestBroadbandWorkDirectory::test_fits_members_are_copied_as_fit`
+(the two existing work-dir tests used `.fit` fixtures and never caught it).
+Verified with a full `sb process auto` on ngc7822: `stack_broadband` and every
+downstream stage succeeded and `merged_SHO.jpg` was regenerated.
 
 ## Goal
 

@@ -1,5 +1,40 @@
 # Active Context
 
+## Current work focus — broadband stack's `.fits` members self-linked, `setref` failed (**fixed 2026-12-13**)
+
+The first real `sb process auto` on ngc7822 — the whole point of
+`doc/plans/multistar.md` — died in `stack_broadband` at `setref`:
+
+```text
+FITS error: failed to find or open the following file: (ffopen)
+FITS error: bkg_pp_light_s233_00001.fits
+Error in line 6 ('setref'): invalid input sequence.
+```
+
+- **Root cause.** `src/starbash/recipes/osc.py::_prepare_broadband_sequence()`
+  copied each sequence member preserving its source suffix (`{frame.suffix}`). The
+  calibrated broadband lights are **`.fits`** (e.g.
+  `~/.cache/starbash/processing/ngc7822/bkg_pp_light_s233_00001.fits`), and Siril's
+  `convert` names its output `<name>.fits`; given a source already named that, Siril
+  **replaces the file with a link to itself**. Every `.fits` member became an ELOOP
+  symlink (`cat` → "Too many levels of symbolic links"), so the sequence `setref`
+  loads had no readable image 0. The plate was already copied as `.fit` — the
+  original comment's "the lights are .fit, so they survive" was an unenforced
+  assumption — which is why only the lights broke.
+- **Fix** (`src/starbash/recipes/osc.py`): members are now always copied as `.fit`,
+  whatever the source suffix, so `convert`'s output name always differs. Same reason
+  the plate is `.fit`.
+- **Test** (`tests/unit/test_broadband.py::TestBroadbandWorkDirectory::test_fits_members_are_copied_as_fit`):
+  a `.fits` member is copied as `.fit`; it fails before the fix (output kept `.fits`).
+  The two existing work-dir tests used `.fit` fixtures, so they never caught it.
+- **Verified live.** A full `sb process auto` on ngc7822: `stack_broadband` and every
+  downstream stage (`crop`/`background`/`blur_exterminator`/`noise_exterminator`/
+  `palette_sho`/`starnet`/`veralux`/`merge_stars`/`thumbnail`) → Success;
+  `stacked_bb.fits` (104 MB) and a regenerated `merged_SHO.jpg` produced. `just lint`
+  clean; focused suites (test_broadband + test_doit + test_tool + test_processing)
+  294 passed.
+- **Design record:** `doc/plans/multistar.md` → *2026-12-13 follow-up*.
+
 ## Current work focus — Windows CI: Siril `save` over an open scratch file (**fixed 2026-12-13**)
 
 `tests/unit/test_sho_palette.py` failed on the **Windows** runner only

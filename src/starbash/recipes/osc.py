@@ -395,12 +395,15 @@ def _prepare_broadband_sequence(sequence_file: Path, plate: Path) -> tuple[Path,
     for index, frame in enumerate(frames, start=1):
         # Number from the member order, not the source suffix. A rewritten
         # sequence can leave gaps, and convert needs a contiguous run.
-        shutil.copy(frame, work / f"{sequence}_{index:05d}{frame.suffix}")
+        # Always copy as .fit, never keep the source suffix: convert names its
+        # output <name>.fits, and when a source already has that name Siril
+        # replaces the file with a link to itself -- the frame is then
+        # unreadable and setref cannot load image 0. The calibrated lights are
+        # .fits, so the suffix must not be carried over.
+        shutil.copy(frame, work / f"{sequence}_{index:05d}.fit")
     reference = len(frames) + 1
-    # convert writes <name>.fits and, when the source already has that name,
-    # replaces the file with a link to itself. The lights are .fit, so they
-    # survive; the plate has to join as .fit too or the reference member is
-    # gone before register reads it.
+    # The plate joins as .fit for the same reason: it has to survive convert
+    # to be the reference member register reads.
     plate_frame = work / f"{sequence}_{reference:05d}.fit"
     shutil.copy(plate, plate_frame)
     return work, sequence, len(frames)
