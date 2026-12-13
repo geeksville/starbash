@@ -82,3 +82,11 @@ The stages used to process this target, with each stage's parameters:
 
 {% endfor %}
 
+{% if file_tree %}
+## Files
+
+The files in this target's output directory:
+
+{{ file_tree }}
+{% endif %}
+

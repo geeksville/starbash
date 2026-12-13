@@ -99,3 +99,7 @@ Implementation and design plans live in `doc/plans/*.md` and are tracked in git.
   unchanged Pages blobs (`git_blob_sha1()` + `GET /git/trees/gh-pages`) and
   Release assets (`sha256` digest), and emit `export.json` for `sb import --url`.
   **Approved 2026-12-07.**
+- `doc/plans/report-file-tree.md` — each per-target published page ends with a
+  **pretty HTML tree** of the files in that processed target's output directory
+  (new **Files** section), via `file_tree_html()` in `publish/github.py`, mirroring
+  the existing stage tree. **Implemented 2026-12-13.**

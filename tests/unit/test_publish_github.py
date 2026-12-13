@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import tomlkit
 
 from starbash.processed_target import ParameterOption, StageOption
-from starbash.publish.github import GitHubPublisher, stage_tree_html
+from starbash.publish.github import GitHubPublisher, file_tree_html, stage_tree_html
 
 
 def _publisher(tmp_path: Path) -> GitHubPublisher:
@@ -201,6 +201,50 @@ def test_stage_tree_html_escapes_recipe_and_target_text():
 def test_stage_tree_html_is_empty_without_stages():
     """A target with no recorded stages renders no tree at all."""
     assert stage_tree_html([]) == ""
+
+
+def test_file_tree_html_lists_directories_before_files_with_sizes(tmp_path):
+    """Directories nest (listed first); files follow, each with its size."""
+    root = tmp_path / "M 42"
+    (root / ".starbash").mkdir(parents=True)
+    (root / ".starbash" / "main.toml").write_text("x")
+    (root / "stacked.fits").write_bytes(b"a" * 2048)
+    (root / "M 42.jpg").write_bytes(b"jpeg")
+
+    tree = file_tree_html(root)
+
+    assert tree.startswith('<div class="sb-files">')
+    assert "1 folder(s) · 3 file(s)" in tree
+    # The directory nests its file, and is presented before the top-level files.
+    assert '<span class="sb-dir-name">.starbash/</span>' in tree
+    assert '<span class="sb-file-name">main.toml</span>' in tree
+    dir_index = tree.index(".starbash/")
+    assert dir_index < tree.index("M 42.jpg")
+    assert dir_index < tree.index("stacked.fits")
+    # Files carry a human-readable size, and are name-sorted case-insensitively.
+    assert '<span class="sb-size">2.0 KB</span>' in tree
+    assert tree.index("M 42.jpg") < tree.index("stacked.fits")
+
+
+def test_file_tree_html_escapes_names(tmp_path):
+    """File and directory names are HTML-escaped."""
+    root = tmp_path / "M 42"
+    root.mkdir()
+    (root / "a<b>&.fits").write_bytes(b"x")
+
+    tree = file_tree_html(root)
+
+    assert "<b>" not in tree
+    assert "&lt;b&gt;" in tree
+    assert "&amp;" in tree
+
+
+def test_file_tree_html_is_empty_without_files(tmp_path):
+    """A missing or empty directory renders no tree at all."""
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert file_tree_html(empty) == ""
+    assert file_tree_html(tmp_path / "missing") == ""
 
 
 def test_publisher_renders_recipe_defaults_and_target_overrides(tmp_path):
@@ -405,3 +449,27 @@ def test_publisher_generates_non_fat_and_fat_export_zip_with_attribution(tmp_pat
             "size": fat_zip.stat().st_size,
         }
     ]
+
+
+def test_publisher_renders_file_tree_of_the_output_directory(tmp_path):
+    """The target page ends with a pretty tree of the processed directory's files."""
+    processed = tmp_path / "processed"
+    target = processed / "M 42"
+    metadata = target / ".starbash"
+    metadata.mkdir(parents=True)
+    (metadata / "main.toml").write_text('[repo]\nkind = "processed-target"\n')
+    (metadata / "about.toml").write_text('[target]\nid = "M 42"\n')
+    (target / "stacked_Ha.fits").write_bytes(b"a" * 2048)
+    (target / "merged_SHO.jpg").write_bytes(b"jpeg")
+
+    _publisher(tmp_path).publish()
+
+    post = (tmp_path / "site" / "targets" / "m-42.md").read_text()
+    assert "## Files" in post
+    assert '<div class="sb-files">' in post
+    assert '<span class="sb-dir-name">.starbash/</span>' in post
+    assert '<span class="sb-file-name">stacked_Ha.fits</span>' in post
+    assert '<span class="sb-file-name">merged_SHO.jpg</span>' in post
+    assert '<span class="sb-size">2.0 KB</span>' in post
+    # The Files section is the final section on the page.
+    assert post.index("## Files") > post.index("## Sessions")

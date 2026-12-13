@@ -207,6 +207,119 @@ def stage_tree_html(stages: Sequence[StageOption]) -> str:
     return "\n".join(lines)
 
 
+#: Stylesheet for :func:`file_tree_html`, scoped to its wrapper so it cannot fight
+#: the site theme.  Monospace, so the nested list reads like a directory tree;
+#: colours echo :data:`_STAGE_TREE_CSS` (muted grey-blue for the chrome, folder
+#: names a touch brighter than the muted file sizes).
+_FILE_TREE_CSS = """\
+.sb-files{margin:1.25em 0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;font-size:.85rem;line-height:1.55}
+.sb-files .sb-file-legend{opacity:.8;margin:.2rem 0 .6rem}
+.sb-files ul{list-style:none;margin:0;padding:0}
+.sb-files ul.sb-file-list{padding-left:1.05rem;border-left:1px solid rgba(128,150,180,.35)}
+.sb-files>ul.sb-file-list{padding-left:0;border-left:0}
+.sb-files li{margin:.08rem 0;white-space:nowrap}
+.sb-files .sb-dir-name{font-weight:600;color:#cfd8e3}
+.sb-files .sb-file-name{color:#e6ebf1}
+.sb-files .sb-size{color:#8fa0b4;margin-left:.6rem;font-size:.78rem}"""
+
+#: Byte-size units, smallest first, for :func:`_human_size`.
+_SIZE_UNITS = ("B", "KB", "MB", "GB", "TB")
+
+
+def _human_size(size: int) -> str:
+    """Format a byte count compactly, e.g. ``3 B`` or ``1.2 MB``."""
+    value = float(max(size, 0))
+    for unit in _SIZE_UNITS[:-1]:
+        if value < 1024:
+            return f"{int(value)} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{value:.1f} {_SIZE_UNITS[-1]}"
+
+
+def _iter_tree_children(directory: Path) -> tuple[list[Path], list[Path]]:
+    """Split a directory into ``(sub-directories, files)``, each name-sorted.
+
+    A symlinked directory is listed but never descended into, so a link can never
+    send the report into an endless walk.  Directories sort before files (both
+    case-insensitively), matching how the ``tree`` command presents a directory.
+    """
+    subdirs: list[Path] = []
+    files: list[Path] = []
+    try:
+        entries = list(directory.iterdir())
+    except OSError:
+        return subdirs, files
+    for entry in entries:
+        try:
+            if entry.is_symlink() or entry.is_file():
+                files.append(entry)
+            elif entry.is_dir():
+                subdirs.append(entry)
+        except OSError:
+            continue
+    subdirs.sort(key=lambda path: path.name.lower())
+    files.sort(key=lambda path: path.name.lower())
+    return subdirs, files
+
+
+def _file_tree_rows(directory: Path) -> tuple[list[str], int, int]:
+    """Return ``(rows, file_count, dir_count)`` for ``directory``'s contents."""
+    subdirs, files = _iter_tree_children(directory)
+    rows: list[str] = []
+    file_count = len(files)
+    dir_count = len(subdirs)
+    for sub in subdirs:
+        child_rows, child_files, child_dirs = _file_tree_rows(sub)
+        file_count += child_files
+        dir_count += child_dirs
+        rows.append(f'<li class="sb-dir"><span class="sb-dir-name">{_esc(sub.name)}/</span>')
+        if child_rows:
+            rows.append('<ul class="sb-file-list">')
+            rows.extend(child_rows)
+            rows.append("</ul>")
+        rows.append("</li>")
+    for path in files:
+        try:
+            size = path.stat().st_size
+        except OSError:
+            size = 0
+        rows.append(
+            f'<li class="sb-file"><span class="sb-file-name">{_esc(path.name)}</span>'
+            f'<span class="sb-size">{_esc(_human_size(size))}</span></li>'
+        )
+    return rows, file_count, dir_count
+
+
+def file_tree_html(directory: Path) -> str:
+    """Render a processed target's files as a pretty HTML tree for its page.
+
+    Directories are listed before files at every level (both name-sorted) and each
+    file shows its size, under a small folder/file count.  Names are HTML-escaped
+    and the whole block is flush-left so kramdown passes it through raw.
+
+    Returns ``""`` for a missing or empty directory, so a target with nothing to
+    show simply omits the *Files* section.
+    """
+    if not directory.is_dir():
+        return ""
+    rows, file_count, dir_count = _file_tree_rows(directory)
+    if not rows:
+        return ""
+    legend = f"{dir_count} folder(s) · {file_count} file(s)"
+    lines = [
+        '<div class="sb-files">',
+        "<style>",
+        _FILE_TREE_CSS,
+        "</style>",
+        f'<div class="sb-file-legend">{_esc(legend)}</div>',
+        '<ul class="sb-file-list">',
+        *rows,
+        "</ul>",
+        "</div>",
+    ]
+    return "\n".join(lines)
+
+
 def _citation_author_text(citation: dict[str, Any]) -> str | None:
     """Format CFF ``authors`` entries into a readable display string."""
     authors = citation.get("authors")
@@ -477,6 +590,7 @@ class GitHubPublisher:
                 page_images = [f"../../{url}" for url in image_urls]
                 seo_image = f"/{image_urls[0]}" if image_urls else None
                 stage_tree = stage_tree_html(processed.stage_options(declarations))
+                file_tree = file_tree_html(directory)
 
                 # Export zip (always includes .starbash/*.toml; stacked*.fits when fat = true)
                 export_cfg = document.get("export", {})
@@ -562,6 +676,7 @@ class GitHubPublisher:
                     image=seo_image,
                     sessions=sessions,
                     stage_tree=stage_tree,
+                    file_tree=file_tree,
                     workflow_url=f"../../assets/targets/{slug}/main.toml",
                     export_url=export_url,
                     is_fat_export=is_fat_export,
