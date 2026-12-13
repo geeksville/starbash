@@ -48,9 +48,32 @@ Writing it surfaced a real bug.
   pipeline — `rc-astro blur_exterminator`/`noise_exterminator` (licensed path, ~33 s
   each), `palette_sho`/`palette_hoo`, `starnet`, `veralux`, `merge_stars`, `thumbnail` —
   writing `merged_SHO.jpg` and `merged_HOO.jpg`.  `just lint` clean.
-- **Pre-existing, unrelated:** `tests/unit/test_tool.py::TestMergeStarsRecipe::test_parameter_default`
-  asserts `stretch == 1000.0` but `starbash-recipes/post/merge_stars.toml` defaults to
-  `500.0` (the "make star merge more subtle" recipe change) — untouched here.
+- **Stale merge_stars tests fixed (2026-12-13).** The `starbash-recipes` submodule bump
+  (`7edf3f7` "make star merge more subtle" + the `starmask_compression` helper commits)
+  changed `post/merge_stars.toml`: the final blend gained
+  `min($stars$ * star_amount, 1)`, the stencil is normalized (`save luma_norm`;
+  `rgbcomp luma_norm …`), and the script now reads the sibling
+  `starmask_<palette>.fits` at *expansion* time (`starmask_compression`).
+  `test_tool.py::TestMergeStarsRecipe` was already updated for the new script;
+  `test_broadband.py::TestMergeStarsBroadband` still asserted the old script. Fixed the
+  **tests** (not the recipe): `test_optional_input_is_the_cropped_plate` now checks the
+  new blend, and `_merge_context` takes a `tmp_path`, writes a real (all-zero →
+  identity `k`) sibling `starmask_SHO.fits` so `starmask_compression` resolves, and
+  gained the `star_amount` parameter (it had expanded to `None`).
+- **Config-default assertions removed (2026-12-13, user directive).** Tests asserting a
+  recipe's literal TOML defaults are fragile and meaningless (they change whenever a
+  recipe is tuned). Deleted `TestMergeStarsRecipe::test_parameter_default`,
+  `TestBlurExterminatorRecipe::test_parameters_have_defaults` and
+  `TestStarnetRecipe::test_parameters_have_defaults` outright, and trimmed the
+  `crop_width`/`crop_height`/`rotate_deg`/`flip_*` default lines out of
+  `TestCropRecipe::test_stage_parameters_and_output` (its script-reference,
+  output-prefix and `"crop_percent" not in params` checks stay). The generic
+  `TestRecipeParameterDefaults::test_referenced_parameters_are_declared` still covers the
+  real invariant (every `{parameters.x}` a script uses is declared). The two remaining
+  `["default"]` reads (`test_sho_palette.py`, `test_broadband.py`) *feed* the pipeline
+  rather than assert the values, so they stay.
+  **Convention now recorded in `AGENTS.md` + `systemPatterns.md`:** never assert a
+  recipe/config *default value*; assert behaviour or a relationship instead.
 - **Docs:** `doc/plans/tool-warnings.md` → *Honest probes* gained the rc-astro
   subsection; `AGENTS.md` → *Tool availability* mentions it.
 

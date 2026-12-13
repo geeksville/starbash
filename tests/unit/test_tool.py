@@ -1197,12 +1197,6 @@ class TestBlurExterminatorRecipe:
         )
         return tomlkit.parse(recipe.read_text())
 
-    def test_parameters_have_defaults(self):
-        doc = self._load_recipe()
-        params = {p["name"]: p for s in doc["stages"] for p in s.get("parameters", [])}
-        assert params["sharpen_stars"]["default"] == 0.5
-        assert params["sharpen_nonstellar"]["default"] == 0.5
-
     def test_stage_uses_rc_astro_after_background(self):
         doc = self._load_recipe()
         stage = doc["stages"][0]
@@ -1281,11 +1275,6 @@ class TestStarnetRecipe:
 
         recipe = Path(__file__).parents[2] / "starbash-recipes" / "common" / "starnet.toml"
         return tomlkit.parse(recipe.read_text())
-
-    def test_parameters_have_defaults(self):
-        doc = self._load_recipe()
-        params = {p["name"]: p for s in doc["stages"] for p in s.get("parameters", [])}
-        assert params["params"]["default"] == "-stretch"
 
     def test_stage_uses_siril_after_sho(self):
         doc = self._load_recipe()
@@ -1367,11 +1356,6 @@ class TestCropRecipe:
         params = {p["name"]: p for p in stage["parameters"]}
 
         assert "crop_percent" not in params
-        assert params["crop_width"]["default"] == "80%"
-        assert params["crop_height"]["default"] == "80%"
-        assert params["rotate_deg"]["default"] == 0
-        assert params["flip_x"]["default"] is False
-        assert params["flip_y"]["default"] is False
         assert 'crop_width=context["parameters"].crop_width' in stage["script"]
         assert 'crop_height=context["parameters"].crop_height' in stage["script"]
         assert 'flip_x=context["parameters"].flip_x' in stage["script"]
@@ -1403,13 +1387,6 @@ class TestMergeStarsRecipe:
 
         recipe = Path(__file__).parents[2] / "starbash-recipes" / "post" / "merge_stars.toml"
         return tomlkit.parse(recipe.read_text())
-
-    def test_parameter_default(self):
-        doc = self._load_recipe()
-        params = {p["name"]: p for s in doc["stages"] for p in s.get("parameters", [])}
-        assert "merge_star_stretch" not in params
-        assert params["stretch"]["default"] == 1000.0
-        assert params["star_amount"]["default"] == 0.85
 
     def test_stage_uses_siril_after_veralux(self):
         doc = self._load_recipe()

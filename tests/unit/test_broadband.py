@@ -368,17 +368,28 @@ class TestDownstreamGuards:
         ]
 
 
-def _merge_context(broadband: FileInfo, stretch: float = 1000) -> dict:
-    """The two inputs merge_stars expands: the starless file and the optional plate."""
-    starless = Path("/tmp/hms_starless_SHO.fits")
+def _merge_context(broadband: FileInfo, starless_dir: Path, stretch: float = 1000) -> dict:
+    """The two inputs merge_stars expands: the starless file and the optional plate.
+
+    ``merge_stars`` also reads the starless file's sibling ``starmask_<palette>.fits``
+    at *expansion* time (``starmask_compression``), so a real one has to exist on disk.
+    An all-zero mask compresses to the identity (``k == 1.0``), keeping the expanded
+    script's numbers predictable.
+    """
+    starless = starless_dir / "hms_starless_SHO.fits"
+    fits.PrimaryHDU(np.zeros((3, 8, 8), dtype=np.float32)).writeto(
+        starless_dir / "starmask_SHO.fits"
+    )
     return {
         "input": {
             0: FileInfo(image_rows=[{"abspath": str(starless), "path": starless.name}]),
             "broadband": broadband,
         },
-        "parameters": SimpleNamespace(stretch=stretch, star_residual_removal=0.85),
+        "parameters": SimpleNamespace(stretch=stretch, star_amount=0.6, star_residual_removal=0.85),
         "output": FileInfo(
-            image_rows=[{"abspath": "/tmp/merged_SHO.fits", "path": "merged_SHO.fits"}]
+            image_rows=[
+                {"abspath": str(starless_dir / "merged_SHO.fits"), "path": "merged_SHO.fits"}
+            ]
         ),
     }
 
@@ -393,7 +404,10 @@ class TestMergeStarsBroadband:
         assert "multiplex" not in broadband
         assert broadband["requires"] == [{"kind": "filename", "value": "stacked_bb\\.fits$"}]
         assert "asinh -human {parameters.stretch}" in stage["script"]
-        assert "1 - (1 - $starless$) * (1 - $stars$)" in stage["script"]
+        assert (
+            "1 - (1 - $starless$) * (1 - min($stars$ * {parameters.star_amount}, 1))"
+            in stage["script"]
+        )
 
     def test_denoised_plate_wins_over_the_crop_it_consumed(self):
         stage = _load("post/merge_stars.toml")["stages"][0]
@@ -502,18 +516,24 @@ class TestMergeStarsBroadband:
             "stacked_bb.fits",
         }
 
-    def test_absent_plate_emits_todays_script(self):
+    def test_absent_plate_emits_todays_script(self, tmp_path: Path):
         stage = _load("post/merge_stars.toml")["stages"][0]
-        expanded = expand_context_unsafe(stage["script"], _merge_context(FileInfo(image_rows=[])))
+        expanded = expand_context_unsafe(
+            stage["script"], _merge_context(FileInfo(image_rows=[]), tmp_path)
+        )
 
         before_stretch = expanded.split("asinh -human", 1)[0]
         assert "load starmask" in before_stretch
         # With no plate the residual star light is knocked out of the starless
-        # and the mask is flattened to a neutral luminance stencil.
+        # and the mask is normalized, then flattened to a neutral luminance stencil.
         assert 'pm "min($starless$ * (1 - 0.85 *' in before_stretch
         assert "split r g b" in before_stretch
-        assert "rgbcomp luma luma luma -out=starmask_flat" in before_stretch
+        assert "save luma_norm" in before_stretch
+        assert "rgbcomp luma_norm luma_norm luma_norm -out=starmask_flat" in before_stretch
         assert '"$broadband_rgb$"' not in before_stretch
+        # Every parameter is substituted: a missing one used to expand to "None".
+        assert "{parameters." not in expanded
+        assert "None" not in expanded
         assert "asinh -human 1000" in expanded
 
     def test_present_plate_is_projected_through_the_mask(self, tmp_path: Path):
@@ -521,13 +541,17 @@ class TestMergeStarsBroadband:
         plate = tmp_path / "crop_stacked_bb.fits"
         expanded = expand_context_unsafe(
             stage["script"],
-            _merge_context(FileInfo(image_rows=[{"abspath": str(plate), "path": plate.name}])),
+            _merge_context(
+                FileInfo(image_rows=[{"abspath": str(plate), "path": plate.name}]), tmp_path
+            ),
         )
 
         masked = expanded.split("asinh -human", 1)[0]
         assert f'load "{plate}"' in masked
         # The neutral stencil (luma flatten) precedes the broadband branch.
-        assert masked.index("rgbcomp luma luma luma") < masked.index(f'load "{plate}"')
+        assert masked.index("rgbcomp luma_norm luma_norm luma_norm") < masked.index(
+            f'load "{plate}"'
+        )
         # The plate is multiplied by the *neutral* luminance stencil, not the
         # coloured palette mask, so the star colour stays natural.
         assert 'pm "$broadband_rgb$ * $starmask_flat$"' in masked

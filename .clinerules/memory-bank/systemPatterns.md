@@ -55,5 +55,9 @@ Starbash is a Typer-based CLI that glues together four subsystems:
 
 - Keep typing hints and docstrings; don't introduce new linter warnings.
 - Tests assert on real resulting state, not just that a mock "was called".
+- **Never assert a recipe/config *default value*** (`params["x"]["default"] == 500.0`):
+  it breaks on every recipe tweak and proves nothing. Assert behaviour or a relationship
+  (e.g. "every `{parameters.x}` a script references is declared" —
+  `TestRecipeParameterDefaults`), never a literal number from a TOML file.
 - Rich markup on for Typer; SQLite row factory is `sqlite3.Row`.
 - Use `paths.set_test_directories(...)` in tests for isolation.

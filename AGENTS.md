@@ -369,4 +369,9 @@ that prompts will hang until it times out. This environment sets `PAGER=less`, s
 - Keep typing hints and docstrings on code you change; don't introduce new linter warnings.
 - Add/adjust unit tests for behavior changes. Tests that only assert a mock "was called"
   don't verify real behavior — assert on actual resulting state.
+- **Never assert a recipe/config *default value*.** `assert params["stretch"]["default"]
+  == 500.0` breaks on every recipe tweak and proves nothing about behaviour. Assert the
+  behaviour, or a *relationship* (e.g. "every `{parameters.x}` a script references is
+  declared" — see `TestRecipeParameterDefaults`), never a literal number read out of a
+  TOML file.
 - Rich markup mode is on for the Typer app; SQLite row factory is `sqlite3.Row`.
