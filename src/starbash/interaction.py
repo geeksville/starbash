@@ -61,21 +61,37 @@ class UserInteraction(ABC):
 
 
 class RichUserInteraction(UserInteraction):
-    """The terminal default: prompts via Rich, exactly like the legacy CLI."""
+    """The terminal default: prompts via Rich, exactly like the legacy CLI.
+
+    The only deliberate difference is how an unreadable stdin is handled.  When
+    there is nothing to read - a closed pipe, ``sb ... </dev/null``, or a terminal
+    that went away mid-question - the built-in ``input()`` raises ``EOFError``,
+    which used to escape as a traceback and abort the guided flow.  Every prompt
+    here already offers a default and documents "press Enter to skip", so end of
+    input is treated as exactly that: the default is returned.
+    """
 
     def confirm(self, prompt: str, default: bool = True) -> bool:
         from rich.prompt import Confirm
 
         from starbash import console
 
-        return Confirm.ask(prompt, default=default, console=console)
+        try:
+            return Confirm.ask(prompt, default=default, console=console)
+        except EOFError:
+            logger.info("No input available for %r; using default %s", prompt, default)
+            return default
 
     def text(self, prompt: str, default: str = "", show_default: bool = True) -> str:
         from rich.prompt import Prompt
 
         from starbash import console
 
-        return Prompt.ask(prompt, default=default, show_default=show_default, console=console)
+        try:
+            return Prompt.ask(prompt, default=default, show_default=show_default, console=console)
+        except EOFError:
+            logger.info("No input available for %r; using default %r", prompt, default)
+            return default
 
     def notify(self, message: str) -> None:
         from starbash import console

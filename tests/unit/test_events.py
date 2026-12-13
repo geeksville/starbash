@@ -198,6 +198,31 @@ def test_rich_interaction_delegates_to_rich_prompts(monkeypatch):
     assert interaction.text("name?") == "typed"
 
 
+def test_rich_interaction_treats_end_of_input_as_skipping_the_prompt(monkeypatch):
+    """An unreadable stdin (EOFError) means the same as pressing Enter to skip.
+
+    ``input()`` raises ``EOFError`` when stdin is closed or empty - a pipe with no
+    data, ``sb ... </dev/null``, or a terminal that closed mid-question - and that
+    used to escape from ``sb user setup`` as a traceback.  Each guided prompt
+    documents "press Enter to skip", so end of input must resolve to its default.
+    """
+    from rich.prompt import Confirm, Prompt
+
+    def eof(*args, **kwargs):
+        raise EOFError("EOF when reading a line")
+
+    monkeypatch.setattr(Confirm, "ask", staticmethod(eof))
+    monkeypatch.setattr(Prompt, "ask", staticmethod(eof))
+
+    interaction = RichUserInteraction()
+
+    # The default is returned, whether it is true/false or a string/empty.
+    assert interaction.confirm("continue?", default=True) is True
+    assert interaction.confirm("continue?", default=False) is False
+    assert interaction.text("name?", default="Ada") == "Ada"
+    assert interaction.text("optional?", default="") == ""
+
+
 def test_get_and_set_interaction_roundtrip():
     """The process-wide interaction accessor installs and restores implementations."""
     original = get_interaction()
