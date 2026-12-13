@@ -262,6 +262,18 @@ def _iter_tree_children(directory: Path) -> tuple[list[Path], list[Path]]:
     return subdirs, files
 
 
+def _file_row(path: Path) -> str:
+    """The ``<li>`` for one file: its HTML-escaped name plus a compact size."""
+    try:
+        size = path.stat().st_size
+    except OSError:
+        size = 0
+    return (
+        f'<li class="sb-file"><span class="sb-file-name">{_esc(path.name)}</span>'
+        f'<span class="sb-size">{_esc(_human_size(size))}</span></li>'
+    )
+
+
 def _file_tree_rows(directory: Path) -> tuple[list[str], int, int]:
     """Return ``(rows, file_count, dir_count)`` for ``directory``'s contents."""
     subdirs, files = _iter_tree_children(directory)
@@ -279,14 +291,7 @@ def _file_tree_rows(directory: Path) -> tuple[list[str], int, int]:
             rows.append("</ul>")
         rows.append("</li>")
     for path in files:
-        try:
-            size = path.stat().st_size
-        except OSError:
-            size = 0
-        rows.append(
-            f'<li class="sb-file"><span class="sb-file-name">{_esc(path.name)}</span>'
-            f'<span class="sb-size">{_esc(_human_size(size))}</span></li>'
-        )
+        rows.append(_file_row(path))
     return rows, file_count, dir_count
 
 

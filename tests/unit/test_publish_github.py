@@ -6,7 +6,12 @@ from types import SimpleNamespace
 import tomlkit
 
 from starbash.processed_target import ParameterOption, StageOption
-from starbash.publish.github import GitHubPublisher, file_tree_html, stage_tree_html
+from starbash.publish.github import (
+    GitHubPublisher,
+    _file_row,
+    file_tree_html,
+    stage_tree_html,
+)
 
 
 def _publisher(tmp_path: Path) -> GitHubPublisher:
@@ -229,14 +234,24 @@ def test_file_tree_html_lists_directories_before_files_with_sizes(tmp_path):
 def test_file_tree_html_escapes_names(tmp_path):
     """File and directory names are HTML-escaped."""
     root = tmp_path / "M 42"
-    root.mkdir()
-    (root / "a<b>&.fits").write_bytes(b"x")
+    sub = root / "sub&dir"
+    sub.mkdir(parents=True)
+    (sub / "inner&file.fits").write_bytes(b"x")
 
     tree = file_tree_html(root)
 
-    assert "<b>" not in tree
-    assert "&lt;b&gt;" in tree
-    assert "&amp;" in tree
+    # '&' is a legal filename character on every platform, so this exercises the
+    # escaper end to end for both a directory name and a file name.
+    assert "sub&amp;dir/" in tree
+    assert "inner&amp;file.fits" in tree
+
+    # '<' and '>' cannot be stored in a Windows filename (the filesystem reserves
+    # them), so drive the exact row renderer with a lexical Path instead -- it is
+    # never stat-ed against the filesystem and so works on every platform.
+    row = _file_row(Path("a<b>&.fits"))
+    assert "<b>" not in row
+    assert "&lt;b&gt;" in row
+    assert "&amp;" in row
 
 
 def test_file_tree_html_is_empty_without_files(tmp_path):
