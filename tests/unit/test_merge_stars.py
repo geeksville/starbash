@@ -89,7 +89,7 @@ def test_residual_tint_is_removed_and_stars_stay_neutral(tmp_path: Path) -> None
     # Siril writes extension-less ``save`` names with the user's configured FITS
     # extension (``.fit`` on a fresh config, ``.fits`` elsewhere), so resolve
     # whichever spelling it actually wrote (see fits.resolve_fits_variant).
-    half_starless_path = resolve_fits_variant(tmp_path / "half" / "starless.fits")
+    half_starless_path = resolve_fits_variant(tmp_path / "half" / "starless_clean.fits")
     half_starless = np.asarray(fits.getdata(half_starless_path), dtype=float)
     assert float(half_starless[0, 16, 16]) < 0.2  # was 0.60 before the dim
     # The sky is untouched (mask ~ 0 there) and the result stays in range.

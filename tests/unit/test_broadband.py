@@ -405,7 +405,7 @@ class TestMergeStarsBroadband:
         assert broadband["requires"] == [{"kind": "filename", "value": "stacked_bb\\.fits$"}]
         assert "asinh -human {parameters.stretch}" in stage["script"]
         assert (
-            "1 - (1 - $starless$) * (1 - min($stars$ * {parameters.star_amount}, 1))"
+            "1 - (1 - $starless_clean$) * (1 - min($stars$ * {parameters.star_amount}, 1))"
             in stage["script"]
         )
 
@@ -559,7 +559,7 @@ class TestMergeStarsBroadband:
             masked.index(f'load "{plate}"')
             < masked.index("rgbcomp broadband broadband broadband")
             < masked.index('pm "$broadband_rgb$ * $starmask_flat$"')
-            < masked.rindex("save starmask")
+            < masked.rindex("save starmask_stars")
         )
 
 

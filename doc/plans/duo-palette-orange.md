@@ -497,6 +497,37 @@ preserved. An additional test verifies increasing `green_strength` strengthens
 the red reduction only in real-Sii regions. No full run or large target
 regeneration was performed for this tweak.
 
+## 2026-12-13 follow-up — Windows CI: `save` over an open scratch file
+
+`test_sho_palette.py` failed on the Windows runner only: Siril aborted at
+`save SHO_OIII` (line 45 of the rendered script) with
+`FITS error: failed to create new file (already exists?): SHO_OIII.fit`.
+
+The root cause is in Siril, not the maths: `savefits()`
+(`src/io/image_format_fits.c`) does `g_unlink(filename)` and *then*
+`siril_fits_create_diskfile()`.  On POSIX, unlinking a file that is still open as
+a PixelMath `$name$` operand succeeds; on Windows the unlink fails, the file
+survives, and cfitsio then reports `FILE_ALREADY_OPENED` ("already exists?").  The
+recipe re-saved `SHO_Ha`/`SHO_SynGreen`/`SHO_OIII` on each boost/suppress/saturate
+step, so every second write overwrote a file Siril still held open.  (Which name
+trips first is Siril's per-name open-file state, so it can look intermittent.)
+
+Fix (Phase 3, per-step): every intermediate now has a distinct name so no
+scratch file is ever written twice, and the maths, output names and
+`SHO_Companion.fit` are unchanged:
+
+- `palette/sho.toml` — `_b` boost / `_s` suppressed / `_f` final;
+  `rgbcomp SHO_Ha_f SHO_SynGreen_f SHO_OIII_f`.
+- `palette/hoo.toml` — rescaled copies become `HOO_Ha_r` / `HOO_OIII_r`;
+  `rgbcomp HOO_Ha_r HOO_Green HOO_OIII_r`.
+- `post/merge_stars.toml` — the dimmed starless becomes `starless_clean`, and the
+  broadband star layer `starmask_stars`.
+
+Tests updated for the new names: `test_graxpert_background.py`, `test_tool.py`,
+`test_broadband.py`, `test_merge_stars.py`.  `tests/unit/test_sho_palette.py`
+(15 tests, real Siril) passes, and rendering the three recipes shows **0
+duplicate saves** (both palette variants, both `merge_stars` branches).
+
 ## Files expected to change
 
 | File | Repo | Phase |

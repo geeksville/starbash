@@ -1,5 +1,41 @@
 # Active Context
 
+## Current work focus — Windows CI: Siril `save` over an open scratch file (**fixed 2026-12-13**)
+
+`tests/unit/test_sho_palette.py` failed on the **Windows** runner only
+(Python 3.14, `gw1`): Siril aborted the `palette_sho` script at `save SHO_OIII`
+(rendered line 45) with `FITS error: failed to create new file (already exists?):
+SHO_OIII.fit`, then `Error in line 45 ('save'): generic error` — for both the
+`real-sii` (`save SHO_OIII`) and `synthetic-green` (`save SHO_SynGreen`) params.
+Passed on Linux/macOS and locally (real Siril 1.4.4).
+
+- **Root cause (in Siril, not the maths).**  `savefits()` in
+  `src/io/image_format_fits.c` does `g_unlink(filename)` and *then*
+  `siril_fits_create_diskfile()`.  On POSIX, unlinking a file still open as a
+  PixelMath `$name$` operand works; on Windows the unlink fails (only a debug
+  log), the file survives, and cfitsio then returns `FILE_ALREADY_OPENED`
+  ("already exists?").  The recipe re-saved `SHO_Ha`/`SHO_SynGreen`/`SHO_OIII`
+  on every boost/suppress/saturate step, so each second write hit a file Siril
+  still held open.  (Which name trips first is Siril's per-name open-file state,
+  hence it can look intermittent.)  This is the same `save ... "already
+  exists?"` family already documented in `src/starbash/fits.py:20-29`
+  (there, parallel runs racing Siril's shared config).
+- **Fix** (submodule `starbash-recipes`).  Every intermediate after the base
+  channels now has a distinct name — so no scratch file is ever written twice —
+  and the maths/output names are unchanged.  `palette/sho.toml` uses `_b` boost /
+  `_s` suppressed / `_f` final; `palette/hoo.toml` renames the rescaled copies
+  `HOO_Ha_r`/`HOO_OIII_r`; `post/merge_stars.toml` renames the dimmed starless
+  `starless_clean` and the broadband star layer `starmask_stars`.  Validated:
+  render shows **0 duplicate saves** in all three (both palette variants, both
+  `merge_stars` branches) and `tests/unit/test_sho_palette.py` → **15 passed**
+  (real Siril).  This is the plan's Phase 3 "make palette scratch names unique".
+  Tests pinning the old names were updated: `test_graxpert_background.py`,
+  `test_tool.py`, `test_broadband.py`, `test_merge_stars.py`.  Design record:
+  `doc/plans/duo-palette-orange.md` → *2026-12-13 follow-up*.
+- **Commit note.**  The recipe lives in the `starbash-recipes` **submodule**, so
+  the fix is a change in that working tree plus a main-repo submodule-pointer
+  bump — both the user's to commit (`just lint` does not cover the TOML).
+
 ## Current work focus — a Ctrl+C (KeyboardInterrupt) is a clean stop, not a crash (**fixed 2026-12-13**)
 
 Sentry reported `KeyboardInterrupt: null` from two traces, both inside

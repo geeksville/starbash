@@ -163,8 +163,8 @@ def test_recipe_opts_in_and_sho_does_not_apply_scnr() -> None:
     assert "rmgreen" not in "\n".join(
         line for line in sho.splitlines() if not line.strip().startswith("#")
     )
-    assert "rgbcomp SHO_Ha SHO_SynGreen SHO_OIII -out=SHO_results" in sho
-    assert "rgbcomp HOO_Ha HOO_Green HOO_OIII -out=HOO_results" in hoo
+    assert "rgbcomp SHO_Ha_f SHO_SynGreen_f SHO_OIII_f -out=SHO_results" in sho
+    assert "rgbcomp HOO_Ha_r HOO_Green HOO_OIII_r -out=HOO_results" in hoo
     assert "load SHO_results" in sho and "load HOO_results" in hoo
 
 

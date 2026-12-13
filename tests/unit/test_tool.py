@@ -1411,7 +1411,10 @@ class TestMergeStarsRecipe:
         assert "asinh -human {parameters.stretch}" in script
         assert "merge_star_amount" not in script
         assert "starmask_compression(" in script
-        assert "1 - (1 - $starless$) * (1 - min($stars$ * {parameters.star_amount}, 1))" in script
+        assert (
+            "1 - (1 - $starless_clean$) * (1 - min($stars$ * {parameters.star_amount}, 1))"
+            in script
+        )
 
     def test_output_named_merged(self):
         doc = self._load_recipe()
