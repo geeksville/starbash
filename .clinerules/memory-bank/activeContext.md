@@ -1,5 +1,37 @@
 # Active Context
 
+## Current work focus — a Ctrl+C (KeyboardInterrupt) is a clean stop, not a crash (**fixed 2026-12-13**)
+
+Sentry reported `KeyboardInterrupt: null` from two traces, both inside
+interpreter *shutdown*: one in `concurrent.futures.thread._python_exit`'s `t.join()`,
+one starting `threading._shutdown`.  Reported by the user (correctly) as happening
+during `sb publish github`.
+
+- **Why it happened.**  `sb publish github` uploads Git blobs through a
+  `ThreadPoolExecutor` (`publish/github_publish.py::upload_blobs`).  Since Python 3.9
+  those workers are **non-daemon** and are joined at interpreter exit by
+  `concurrent.futures.thread._python_exit`, which is registered via
+  `threading._register_atexit` — hence the `threading._shutdown` →
+  `t.join()` frames.  A Ctrl+C delivered around then raises `KeyboardInterrupt` in
+  that join.  It reached Sentry through the **Typer integration**, which wraps
+  `typer.main.except_hook` (the effective `sys.excepthook`); `ExcepthookIntegration`
+  is already disabled, so `disabled_integrations` did not cover it.
+- **Fix** (`src/starbash/analytics.py`).  `analytics_setup()` now passes
+  `ignore_errors=[KeyboardInterrupt]` to `sentry_sdk.init`, so no integration can ever
+  send a user interrupt as a crash (verified against the real sentry-sdk 3.0.2: a
+  `KeyboardInterrupt` produces 0 envelopes, a `ValueError` 1).  `analytics_exception()`
+  also gained a leading guard that returns `False` (do **not** suppress — the app still
+  stops) for a `KeyboardInterrupt`.  `Starbash.__exit__` already ran `close()` on a
+  `KeyboardInterrupt` (it is excluded from the report/`typer.Exit` branch), so the app
+  still shuts down cleanly; only the reporting changed.
+- **Tests** (`tests/unit/test_analytics.py`, 2): the setup test asserts our init
+  options carry `KeyboardInterrupt` in `ignore_errors`; the exception test asserts
+  `analytics_exception(KeyboardInterrupt())` returns `False` and never calls
+  `sentry_sdk.capture_exception`.  `just lint` clean; full suite 1644 passed / 1 skipped.
+- **Not done / left open.**  The non-daemon upload pool is inherent to
+  `ThreadPoolExecutor`; no supported API makes its threads daemonic.  Exit code stays
+  click's `1` for an abort (POSIX would be `130`) — not changed here.
+
 ## Current work focus — end of input skips a guided prompt instead of crashing (**fixed 2026-12-13**)
 
 A Sentry report showed `sb user setup` (and bare `sb`'s first-run path) dying with

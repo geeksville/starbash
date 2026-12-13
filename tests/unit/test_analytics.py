@@ -101,6 +101,19 @@ class TestAnalyticsSetup:
         analytics_setup(allowed=False)
         assert starbash.analytics.analytics_allowed is False
 
+    @patch("sentry_sdk.init")
+    @patch("sentry_sdk.set_user")
+    def test_setup_ignores_keyboard_interrupt(self, mock_set_user, mock_init, reset_analytics):
+        """A Ctrl+C is a deliberate stop, never reported as a crash (regression).
+
+        Sentry used to report the ``KeyboardInterrupt`` raised while the publish
+        flow's blob-upload thread pool is joined at interpreter shutdown.
+        """
+        analytics_setup(allowed=True)
+
+        call_kwargs = mock_init.call_args.kwargs
+        assert KeyboardInterrupt in call_kwargs["ignore_errors"]
+
 
 class TestStarbashVersion:
     """Sanity checks for the helper behind Sentry's ``release``."""
@@ -245,6 +258,19 @@ class TestAnalyticsException:
 
         # disabled - we now never send exceptions if in dev mode
         # assert result is True
+
+    @patch("sentry_sdk.capture_exception")
+    def test_keyboard_interrupt_is_never_reported(self, mock_capture, reset_analytics):
+        """A user interrupt must not be sent to Sentry, even with analytics on."""
+        import starbash.analytics
+
+        starbash.analytics.analytics_allowed = True
+
+        result = analytics_exception(KeyboardInterrupt())
+
+        # Not suppressed: the app still stops - it is just not treated as a bug.
+        assert result is False
+        mock_capture.assert_not_called()
 
 
 class TestNopAnalytics:

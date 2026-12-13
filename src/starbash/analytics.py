@@ -89,6 +89,15 @@ def analytics_setup(allowed: bool = False, user_email: str | None = None) -> Non
             release=_starbash_version(),
             data_collection={},
             traces_sample_rate=1.0,
+            # A Ctrl+C (KeyboardInterrupt) is the user asking us to stop, not a
+            # crash.  Sentry would otherwise report one that lands during
+            # interpreter shutdown - e.g. while the publish flow's blob-upload
+            # thread pool is joined at exit (concurrent.futures.thread joins its
+            # non-daemon workers from a threading atexit hook) - as an unhandled
+            # error.  It reaches Sentry through the Typer integration, which wraps
+            # ``typer.main.except_hook`` (the effective ``sys.excepthook``), so
+            # ``disabled_integrations`` below does not cover it.
+            ignore_errors=[KeyboardInterrupt],
             disabled_integrations=[
                 ExcepthookIntegration()
             ],  # This line removes the aggressive unhandled exception catcher
@@ -137,6 +146,14 @@ def is_development_environment() -> bool:
 def analytics_exception(exc: BaseException) -> bool:
     """Report an exception to the analytics service, if enabled.
     return True to suppress exception propagation/log messages"""
+
+    # A user interrupt (Ctrl+C) is a deliberate stop, never a software bug, so we
+    # never report it.  ``analytics_setup`` also configures Sentry with
+    # ``ignore_errors=[KeyboardInterrupt]``; this guard keeps the promise for any
+    # report that reaches us directly.
+    if isinstance(exc, KeyboardInterrupt):
+        logging.info("Interrupted by user (KeyboardInterrupt); not reporting as an error.")
+        return False
 
     if is_development_environment():
         return False  # We want to let devs see full exception traces
