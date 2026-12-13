@@ -1,10 +1,12 @@
 """Tests for the tool module."""
 
 import configparser
+import json
 import logging
 import os
 import shutil
 import stat
+import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -1053,6 +1055,101 @@ class TestRCAstroTool:
             "/usr/bin/rc-astro --json bxt in.fits --output out.fits "
             "--sharpen-stars 0.5 --sharpen-nonstellar 0.5"
         )
+
+
+class TestRCAstroLicenceProbe:
+    """A present-but-unlicensed rc-astro CLI must report unavailable.
+
+    The ``blur_exterminator``/``noise_exterminator`` stages are the preferred
+    (higher-priority) members of the 'deblur'/'denoise' roles, so a CLI that is
+    installed but cannot run must be reported unavailable -- otherwise it is
+    selected over the free GraXpert alternatives and then aborts the whole target
+    instead of falling back.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _installed_at_a_known_path(self, monkeypatch):
+        """Pretend the CLI exists, so the probe reaches the licence check."""
+        monkeypatch.setattr(Tool, "Preferences", {"rc-astro": {"path": "/usr/bin/rc-astro"}})
+
+    def _stub_run(self, monkeypatch, licenses: dict[str, bool]) -> list[list[str]]:
+        """Stub ``subprocess.run`` with a licence report per product."""
+        calls: list[list[str]] = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(list(cmd))
+            body = json.dumps({"key": cmd[-1], "license": {"valid": licenses.get(cmd[-1], False)}})
+            return subprocess.CompletedProcess(cmd, 0, stdout=body, stderr="")
+
+        monkeypatch.setattr("starbash.tool.rcastro.subprocess.run", fake_run)
+        return calls
+
+    def test_licensed_products_make_the_tool_available(self, monkeypatch):
+        calls = self._stub_run(monkeypatch, {"bxt": True, "nxt": True})
+        tool = RCAstroTool()
+
+        assert tool.is_available is True
+        # One probe per product, using the cheap JSON report (no input file).
+        assert [call[1:] for call in calls] == [
+            ["--no-banner", "--json", "bxt"],
+            ["--no-banner", "--json", "nxt"],
+        ]
+
+    def test_one_unlicensed_product_makes_the_whole_tool_unavailable(self, monkeypatch):
+        self._stub_run(monkeypatch, {"bxt": True, "nxt": False})
+        tool = RCAstroTool()
+
+        assert tool.is_available is False
+        assert tool._unlicensed_products == ("nxt",)
+        assert "nxt" in tool.missing_message()
+        assert "not licensed" in tool.missing_message()
+
+    def test_licence_probe_result_is_cached(self, monkeypatch):
+        calls = self._stub_run(monkeypatch, {"bxt": True, "nxt": True})
+        tool = RCAstroTool()
+
+        assert tool.is_available is True
+        assert tool.is_available is True
+        assert len(calls) == 2  # probed once per product, not once per read
+
+    def test_a_broken_probe_counts_as_unlicensed(self, monkeypatch):
+        def boom(cmd, **kwargs):
+            raise OSError("rc-astro disappeared")
+
+        monkeypatch.setattr("starbash.tool.rcastro.subprocess.run", boom)
+        tool = RCAstroTool()
+
+        assert tool.is_available is False
+
+    def test_a_missing_executable_skips_the_licence_probe(self, monkeypatch):
+        calls: list[Any] = []
+        monkeypatch.setattr(
+            "starbash.tool.rcastro.subprocess.run", lambda *args, **kwargs: calls.append(args)
+        )
+        monkeypatch.setattr(ExternalTool, "is_available", property(lambda self: False))
+        tool = RCAstroTool()
+
+        assert tool.is_available is False
+        assert calls == []  # nothing to probe when the CLI is not installed
+
+    def test_invalidate_availability_reprobes_both_checks(self, monkeypatch):
+        self._stub_run(monkeypatch, {"bxt": False, "nxt": False})
+        tool = RCAstroTool()
+        assert tool.is_available is False
+
+        # A licence activated while the app is running must be noticed.
+        self._stub_run(monkeypatch, {"bxt": True, "nxt": True})
+        tool.invalidate_availability()
+
+        assert tool.is_available is True
+
+    def test_first_json_object_tolerates_a_banner(self):
+        from starbash.tool.rcastro import _first_json_object
+
+        assert _first_json_object('banner line\n{"license": {"valid": true}}\n') == {
+            "license": {"valid": True}
+        }
+        assert _first_json_object("no json at all") is None
 
 
 class TestToolRunStreaming:

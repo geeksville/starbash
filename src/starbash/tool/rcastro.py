@@ -5,8 +5,10 @@ import json
 import logging
 import os
 import re
+import subprocess
 import sys
 import tempfile
+import textwrap
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +37,19 @@ def _is_placeholder(s: str) -> bool:
 def _is_unset(expanded: str) -> bool:
     """True if an expanded value represents an unset parameter (empty or ``None``)."""
     return expanded == "" or expanded == "None"
+
+
+def _first_json_object(text: str) -> dict | None:
+    """Parse the first JSON object in ``text`` (rc-astro may print a banner first)."""
+    start = text.find("{")
+    end = text.rfind("}")
+    if start == -1 or end <= start:
+        return None
+    try:
+        obj = json.loads(text[start : end + 1])
+    except json.JSONDecodeError:
+        return None
+    return obj if isinstance(obj, dict) else None
 
 
 def parse_json_line(line: str) -> dict | None:
@@ -85,6 +100,16 @@ class RCAstroTool(ExternalTool):
     Always passes ``--json`` so the streaming output can drive a live progress bar.
     """
 
+    #: The rc-astro products Starbash's recipes drive (see starbash-recipes/rc-astro).
+    #: One availability flag covers them all: if *any* is unlicensed the whole tool
+    #: reports unavailable, so the free (GraXpert) alternatives of the
+    #: 'deblur'/'denoise' roles take over.  Splitting them per product would need a
+    #: per-stage product key that the stage-role system does not have today.
+    PRODUCTS: tuple[str, ...] = ("bxt", "nxt")
+
+    #: Longest the licence probe waits for the CLI to answer (it only reads config).
+    _LICENSE_PROBE_TIMEOUT = 30.0
+
     def __init__(self) -> None:
         super().__init__(
             "rc-astro",
@@ -96,10 +121,90 @@ class RCAstroTool(ExternalTool):
         )
         if sys.platform == "win32":
             self.commands.append(r"C:\Program Files\RC-Astro\CLI\rc-astro.exe")
+        #: None until probed; the products this CLI cannot run because they are not
+        #: licensed on this computer (see :meth:`is_available`).
+        self._products_licensed: bool | None = None
+        self._unlicensed_products: tuple[str, ...] = ()
 
     def set_defaults(self) -> None:
         super().set_defaults()
         self.timeout = 2 * 60 * 60.0  # 2 hours - CPU deconvolution can be slow
+
+    @property
+    def is_available(self) -> bool:
+        """Whether the CLI is installed *and* the products Starbash uses are licensed.
+
+        The executable alone is not enough: the ``blur_exterminator`` /
+        ``noise_exterminator`` stages are the *preferred* (higher-priority) members
+        of the 'deblur'/'denoise' roles, so a present-but-unlicensed CLI is selected
+        over the free GraXpert alternatives and then fails at run time - which
+        abandons the whole target instead of falling back.  Reporting unavailable
+        here makes the role selection pick the free implementation instead, exactly
+        as it does when the CLI is not installed at all.
+        """
+        if not super().is_available:
+            return False
+        if self._products_licensed is None:
+            self._unlicensed_products = tuple(
+                product for product in self.PRODUCTS if not self._product_licensed(product)
+            )
+            self._products_licensed = not self._unlicensed_products
+            if self._unlicensed_products:
+                logger.warning(
+                    "rc-astro is installed but %s %s not licensed on this computer; "
+                    "using the free alternatives for the '%s' steps",
+                    "/".join(self._unlicensed_products),
+                    "is" if len(self._unlicensed_products) == 1 else "are",
+                    "deblur/denoise",
+                )
+        return self._products_licensed
+
+    def invalidate_availability(self) -> None:
+        """Forget the cached availability *and* licence probes, so both re-run.
+
+        ``is_available`` caches its own answer in ``_products_licensed`` (the base's
+        ``_is_available`` only records whether the executable was found), so a GUI
+        *Re-check* after the user activates a licence must drop both.
+        """
+        self._products_licensed = None
+        self._unlicensed_products = ()
+        super().invalidate_availability()
+
+    def missing_message(self) -> str:
+        """Explain whether the CLI is missing or merely unlicensed."""
+        if self._products_licensed is False:
+            products = "/".join(self._unlicensed_products)
+            return textwrap.dedent(f"""\
+                The {self.name} CLI is installed, but {products} {"is" if len(self._unlicensed_products) == 1 else "are"} not licensed on this computer.
+                Starbash will use the free (GraXpert) alternatives for those steps instead.
+                Activate your products with 'rc-astro license', or buy a licence at {self.install_url}.""")
+        return super().missing_message()
+
+    def _product_licensed(self, product: str) -> bool:
+        """Whether rc-astro reports ``product`` as licensed on this computer.
+
+        Runs ``rc-astro --json <product>`` with no input file: that only reads the
+        CLI's stored licence (no model load, no network) and prints a JSON report
+        whose ``license.valid`` says whether the product can actually run.  Any
+        failure to get a positive answer counts as unlicensed, so a broken probe
+        falls back to the free tools rather than aborting a target.
+        """
+        try:
+            completed = subprocess.run(
+                [self.executable_path, "--no-banner", "--json", product],
+                capture_output=True,
+                text=True,
+                timeout=self._LICENSE_PROBE_TIMEOUT,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.debug("Could not probe rc-astro %s licence: %s", product, exc)
+            return False
+        report = _first_json_object(completed.stdout)
+        if report is None:
+            return False
+        license_info = report.get("license")
+        return bool(isinstance(license_info, dict) and license_info.get("valid"))
 
     def build_args(self, commands: str | list[str], context: dict) -> list[str]:
         """Expand recipe arguments and ensure ``--json`` is pnresent.
