@@ -83,7 +83,12 @@ to calibrate and stack images per target. CLI-first (Typer), commands `sb` / `st
   `~/.var/app/org.siril.Siril/config/siril` (`_siril_config_dirs()`, the install
   Starbash would run first). A `starnet2` found on the PATH is written into the live
   directory's newest `config.<version>.ini`; a non-blank `starnet_exe` is never
-  rewritten, and a dangling one counts as missing.
+  rewritten, and a dangling one counts as missing. rc-astro is the other honest
+  probe: the paid CLI can be *installed but unlicensed*, so `RCAstroTool.is_available`
+  also requires its products (`bxt`/`nxt`) to be licensed — `rc-astro --no-banner
+  --json <product>` reports `license.valid` (no model load, no network) — and any
+  product it cannot run makes the whole tool unavailable, so the free GraXpert
+  `deblur`/`denoise` alternatives are selected instead of failing mid-run.
 - **Paths**: `src/starbash/paths.py` — platformdirs-based; override in tests via
   `paths.set_test_directories(...)`.
 - **Events**: `src/starbash/events.py` — dependency-free pub/sub bus. The core

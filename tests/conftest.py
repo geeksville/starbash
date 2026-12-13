@@ -35,10 +35,19 @@ logger = logging.getLogger(__name__)
 # itself.  As a bonus the real-Siril tests no longer depend on the
 # developer's ambient Siril preferences (CI already runs them against a fresh
 # default config on the Linux flatpak, so a default config is proven fine).
+#
+# `REAL_CONFIG_HOME_ENV` remembers the values being replaced.  A test that needs
+# the machine's *own* tool configuration - the `sb import --url` integration test,
+# which drives the full Siril/StarNet/rc-astro toolchain - puts them back with
+# `monkeypatch`; everything else keeps the private Siril config.  (Siril's
+# `starnet_exe` setting and the rc-astro licence both live under the config home,
+# so hiding it would drop the star-removal stage and break `merge_stars`.)
+REAL_CONFIG_HOME_ENV: dict[str, str | None] = {
+    name: os.environ.get(name) for name in ("XDG_CONFIG_HOME", "APPDATA", "LOCALAPPDATA")
+}
 _SIRIL_CONFIG_HOME = Path(tempfile.mkdtemp(prefix="starbash-tests-siril-config-"))
-os.environ["XDG_CONFIG_HOME"] = str(_SIRIL_CONFIG_HOME)
-os.environ["APPDATA"] = str(_SIRIL_CONFIG_HOME)
-os.environ["LOCALAPPDATA"] = str(_SIRIL_CONFIG_HOME)
+for _config_home_var in REAL_CONFIG_HOME_ENV:
+    os.environ[_config_home_var] = str(_SIRIL_CONFIG_HOME)
 
 # Qt tests (marked `gui`) must never need a display.  Set this before any
 # QApplication is created so `pytest -m gui` works on headless CI runners.

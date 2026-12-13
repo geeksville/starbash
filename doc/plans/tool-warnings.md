@@ -114,6 +114,28 @@ auto-configuration writes only into the live directory's newest
 never be read.  Before this, only `~/.config/siril` was consulted, which is why
 StarNet went undetected on Linux, where Siril is usually the flatpak.
 
+**rc-astro: installed is not the same as licensed.**  The same failure shape bit
+rc-astro, but the untruth is a *licence* rather than a file.  `blur_exterminator` /
+`noise_exterminator` are the preferred (priority 350) members of the
+`deblur`/`denoise` roles, so a CLI that is present is selected over the free
+GraXpert alternatives (`deconv-obj` / `grax-denoise`) - and a CLI that is present
+but *unlicensed* then fails at run time, abandoning the whole target instead of
+falling back (found via `sb import --url`, whose published target records the
+rc-astro stages).
+
+`RCAstroTool.is_available` therefore also requires the products Starbash drives
+(`PRODUCTS = ("bxt", "nxt")`) to be licensed.  The probe is
+`rc-astro --no-banner --json <product>` with no input file: that only reads the
+CLI's stored licence - no model load, no network, ~0.03 s - and prints a JSON
+report whose `license.valid` is the answer.  Any failure to get a positive answer
+(missing CLI, unparseable output, timeout) counts as unlicensed, so the fallback is
+the safe direction.  When *any* product is unlicensed the whole tool reports
+unavailable: one flag per tool is all the stage-role system can express today, and
+splitting bxt/nxt would need a per-stage product key.  `invalidate_availability()`
+drops the licence cache too (the GUI *Re-check* after activating a licence), and
+`missing_message()` says "installed, but … not licensed … activate with
+`rc-astro license`" rather than "not found".
+
 ### `ToolStatus` (core)
 
 A frozen dataclass carrying everything a UI needs: `name`, `key`, `severity`,

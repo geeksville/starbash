@@ -1,5 +1,59 @@
 # Active Context
 
+## Current work focus — `sb import --url` end-to-end test, and rc-astro's licence probe (**implemented 2026-12-13**)
+
+A new integration test runs the command the published pages advertise,
+`sb import --url https://geeksville.github.io/starbash-public/targets/ngc-281w/`,
+and asserts the final `merged_SHO.jpg` lands in the temporary `processed` repo.
+Writing it surfaced a real bug.
+
+- **Bug.** `RCAstroTool.is_available` only checked that the `rc-astro` *executable*
+  existed.  `blur_exterminator`/`noise_exterminator` are the priority-350 members of
+  the `deblur`/`denoise` roles, so a present-but-**unlicensed** CLI was selected over
+  the free GraXpert alternatives (`deconv-obj`/`grax-denoise`) and then failed at run
+  time — doit abandoned the whole target, so no `merged_SHO.jpg`.  The user asked for
+  the fallback; chose **whole-tool** granularity.
+- **Why it showed up under test.** `tests/conftest.py` redirects `XDG_CONFIG_HOME`
+  (to isolate Siril's config for the parallel real-Siril unit tests), and rc-astro
+  keeps its licence + models in `$XDG_CONFIG_HOME/RC-Astro/` — so every test process
+  saw an unlicensed CLI even though this machine is licensed
+  (`~/.config/RC-Astro/rc-astro.cfg`).  The suite's redirect also hides Siril's
+  `starnet_exe`, so StarNet looked uninstalled and `merge_stars` (which blends
+  StarNet's star layer back in) had nothing to run on — a *second* reason the import
+  produced no JPEG.
+- **Fix** (`src/starbash/tool/rcastro.py`).  `is_available` now also requires the
+  products Starbash drives (`PRODUCTS = ("bxt", "nxt")`) to be licensed.  The probe is
+  `rc-astro --no-banner --json <product>` with no input file: it only reads the stored
+  licence (no model load, no network, ~0.03 s) and prints a JSON report whose
+  `license.valid` is the answer; any failure to get a positive answer counts as
+  unlicensed (fallback is the safe direction).  If *any* product is unlicensed the
+  whole tool reports unavailable → the free GraXpert role winners are selected, exactly
+  as when the CLI is absent.  `invalidate_availability()` drops the licence cache too
+  (GUI *Re-check* after activating a licence), and `missing_message()` says
+  "installed, but … not licensed … `rc-astro license`" instead of "not found".
+  One flag per tool is all the role system can express today; splitting bxt/nxt needs
+  a per-stage product key.
+- **Tests.** `tests/unit/test_tool.py::TestRCAstroLicenceProbe` (7): licensed → available
+  (one probe per product, exact argv), one unlicensed product → whole tool unavailable +
+  message, result cached, broken probe → unavailable, missing executable skips the probe,
+  `invalidate_availability` re-probes, `_first_json_object` tolerates a banner.
+  `tests/integration/test_import_url.py` (new, marked `integration`): a module autouse
+  guard refuses xdist (it swaps global paths), and a `real_tool_config_home` fixture
+  restores the machine's own config home — `tests/conftest.py` now remembers the values
+  it replaces in `REAL_CONFIG_HOME_ENV` — then `invalidate_availability()`s `starnet` and
+  `rc-astro`.  Without that, the redirect hides StarNet + the rc-astro licence and the run
+  can never reach `merge_stars`.
+- **Verified live.** The integration test passes (274.83 s): it follows `export.json`
+  to the GitHub Release asset, verifies the SHA-256, extracts, and runs the real
+  pipeline — `rc-astro blur_exterminator`/`noise_exterminator` (licensed path, ~33 s
+  each), `palette_sho`/`palette_hoo`, `starnet`, `veralux`, `merge_stars`, `thumbnail` —
+  writing `merged_SHO.jpg` and `merged_HOO.jpg`.  `just lint` clean.
+- **Pre-existing, unrelated:** `tests/unit/test_tool.py::TestMergeStarsRecipe::test_parameter_default`
+  asserts `stretch == 1000.0` but `starbash-recipes/post/merge_stars.toml` defaults to
+  `500.0` (the "make star merge more subtle" recipe change) — untouched here.
+- **Docs:** `doc/plans/tool-warnings.md` → *Honest probes* gained the rc-astro
+  subsection; `AGENTS.md` → *Tool availability* mentions it.
+
 ## Current work focus — imported targets no longer publish a fabricated total exposure (**fixed 2026-12-08**)
 
 The `ngc281w` page (created with `sb import`) listed **Total exposure: 0.25 hours** —
