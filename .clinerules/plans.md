@@ -103,3 +103,10 @@ Implementation and design plans live in `doc/plans/*.md` and are tracked in git.
   **pretty HTML tree** of the files in that processed target's output directory
   (new **Files** section), via `file_tree_html()` in `publish/github.py`, mirroring
   the existing stage tree. **Implemented 2026-12-13.**
+- `doc/plans/pii-site-coordinates.md` — generated FITS files (`stacked_Ha.fits`,
+  final products, imported stacks) copied the observer's `SITELAT`/`SITELONG` from
+  the source frames, leaking the observing location. Fix: `round_site_coordinates()`
+  / `sanitize_site_coordinates()` in `fits.py` round both cards to the nearest whole
+  degree, called from `doit._sanitize_output_headers()` on every FITS target (inside
+  the producing task, so incremental builds are unaffected) and from
+  `importing.copy_channels_to_target()`. **Implemented 2026-12-14.**

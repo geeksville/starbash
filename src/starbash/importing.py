@@ -34,7 +34,7 @@ from starbash.citation import (
     write_fits_attribution,
 )
 from starbash.exception import UserHandledError
-from starbash.fits import read_fits_header
+from starbash.fits import read_fits_header, sanitize_site_coordinates
 
 __all__ = [
     "CHANNELS",
@@ -624,6 +624,12 @@ def copy_channels_to_target(
         logging.info("Copying %s -> %s (channel %s)", ch.source.name, dest, ch.channel)
         shutil.copy2(ch.source, dest)
         ch.source = dest
+        # The source is someone else's stacked frame: scrub its observer site
+        # coordinates (PII) before it joins our processed tree and gets exported.
+        try:
+            sanitize_site_coordinates(dest)
+        except Exception as exc:  # noqa: BLE001 - best-effort PII scrub
+            logging.debug("Could not round site coordinates in %s: %s", dest, exc)
         if attrsess:
             try:
                 write_fits_attribution(dest, attrsess=attrsess)

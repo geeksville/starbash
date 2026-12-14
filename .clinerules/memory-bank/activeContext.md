@@ -1,5 +1,33 @@
 # Active Context
 
+## Current work focus — observer site coordinates (`SITELAT`/`SITELONG`) leaked in generated FITS (**implemented 2026-12-14**)
+
+Shared/exported FITS files (`stacked_Ha.fits` in a `fat` `export.zip`, final
+products) copied the observer's `SITELAT`/`SITELONG` from the source frames, so a
+precise pair — effectively a home address — leaked with every shared target.
+
+- **Fix.** `src/starbash/fits.py` gains `SITE_COORD_KEYS`, `round_site_coordinates()`
+  (rounds the two cards in an astropy `Header` in place, preserving comments) and
+  `sanitize_site_coordinates()` (update-mode file rewrite, flush only when changed —
+  pixel data never touched). Default is the **nearest whole degree** (~100 km).
+- **Where it runs.** `doit._sanitize_output_headers(task)` (called from
+  `ToolAction.execute`, right after `_normalize_declared_outputs`, before
+  `_stamp_task_attribution`) rounds every FITS target of a tool action — stacked
+  frames, masters, intermediates and finals — inside the producing task, so doit
+  snapshots the already-rounded file and incremental builds are unaffected (same
+  invariant as `ATTRSESS` on `stacked*.fits`, `doc/plans/import.md` §12.4.3 / Q4a).
+  `importing.copy_channels_to_target()` also scrubs the imported `stacked_<CH>.fits`
+  (another observer's coords) without touching the user's source file.
+- **Not applied** to source frames, and no recipe reads the two keys (checked in
+  `starbash-recipes`), so rounding is behaviour-neutral downstream. This complements
+  the existing `repo.metadata_blacklist` (which already drops the pair from reports
+  and `.starbash/*.toml`).
+- **Tests / docs.** `tests/unit/test_site_coordinates.py` (rounding, comment
+  preservation, no-op paths, precision, pixel-data survival, `_sanitize_output_headers`
+  over FITS/non-FITS/missing targets, import path). Plan:
+  `doc/plans/pii-site-coordinates.md`. `just lint` clean; full suite green
+  (1665 passed, 1 skipped).
+
 ## Current work focus — `test_editor_pane_is_hidden_until_a_row_is_selected` flake: the async sessions rebuild (**fixed 2026-12-14**)
 
 `just test` failed once under xdist (`gw28`) at

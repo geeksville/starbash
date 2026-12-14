@@ -7,11 +7,14 @@ import numpy as np
 from astropy.io import fits
 
 __all__ = [
+    "SITE_COORD_KEYS",
     "canonical_fits_path",
     "read_dimensions",
     "read_fits_header",
     "resolve_declared_outputs",
     "resolve_fits_variant",
+    "round_site_coordinates",
+    "sanitize_site_coordinates",
     "signal_scale",
     "sky_floor",
     "starmask_compression",
@@ -27,6 +30,13 @@ __all__ = [
 #: file (Windows CI: ``save`` failing with "already exists?"). Instead every
 #: lookup treats the two spellings as the same file.
 FITS_VARIANT_SUFFIXES = (".fit", ".fits")
+
+#: FITS keywords carrying the observer's site coordinates. These are PII -- a
+#: precise pair points at a person's home -- so Starbash rounds them (see
+#: :func:`sanitize_site_coordinates`) on every FITS file it writes, which keeps
+#: shared/exported stacks (``stacked_*.fits`` in a ``fat`` export, final
+#: products) from leaking the observing location.
+SITE_COORD_KEYS = ("SITELAT", "SITELONG")
 
 
 def resolve_fits_variant(path: str | Path) -> Path:
@@ -110,6 +120,55 @@ def read_fits_header(file_path: str | Path) -> dict[str, Any]:
     with fits.open(str(file_path), memmap=False) as hdul:
         hdu0: Any = hdul[0]
         return {key: _json_safe(value) for key, value in hdu0.header.items()}
+
+
+def round_site_coordinates(header: fits.Header, *, decimals: int = 0) -> bool:
+    """Round the observer site-coordinate keywords in ``header`` in place.
+
+    ``SITELAT`` / ``SITELONG`` (see :data:`SITE_COORD_KEYS`) identify where the
+    observer was, so they are treated as PII and reduced to ``decimals`` places
+    (the default ``0`` = nearest whole degree, roughly a 100 km grid). Each
+    card's comment is preserved. Values that are missing, non-numeric, or
+    already rounded are left alone.
+
+    Returns:
+        ``True`` when at least one coordinate value was changed.
+    """
+    changed = False
+    for key in SITE_COORD_KEYS:
+        if key not in header:
+            continue
+        raw: Any = header[key]
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            continue
+        rounded = round(value, decimals)
+        if rounded != value:
+            header[key] = (rounded, header.comments[key])
+            changed = True
+    return changed
+
+
+def sanitize_site_coordinates(file_path: str | Path, *, decimals: int = 0) -> bool:
+    """Round the observer site coordinates in a FITS file's primary header.
+
+    See :func:`round_site_coordinates`. The file is opened in update mode so only
+    the header block is rewritten (never the pixel data); it is flushed only when
+    a value actually changed.
+
+    Returns:
+        ``True`` when the file was rewritten.
+
+    Raises:
+        OSError: If the file cannot be opened for update.
+    """
+    with fits.open(str(file_path), mode="update", memmap=False) as hdul:
+        header: Any = hdul[0].header  # type: ignore[union-attr]
+        changed = round_site_coordinates(header, decimals=decimals)
+        if changed:
+            hdul.flush()
+        return changed
 
 
 def read_dimensions(file_path: str | Path) -> tuple[int, int]:

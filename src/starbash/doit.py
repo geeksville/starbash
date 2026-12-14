@@ -24,7 +24,11 @@ from starbash import InputDef, events
 from starbash.database import ImageRow
 from starbash.doit_types import TaskDict
 from starbash.exception import FilesystemUnavailableError, UserHandledError
-from starbash.fits import canonical_fits_path, resolve_fits_variant
+from starbash.fits import (
+    canonical_fits_path,
+    resolve_fits_variant,
+    sanitize_site_coordinates,
+)
 from starbash.os import symlink_or_copy
 from starbash.paths import get_user_cache_dir
 from starbash.tool.base import Tool
@@ -395,6 +399,29 @@ def perhaps_merge_to(fi: FileInfo) -> None:
             merge_to(merge, fi)
 
 
+def _sanitize_output_headers(task: Task) -> None:
+    """Round the observer site coordinates (PII) in the FITS files this task produced.
+
+    ``SITELAT`` / ``SITELONG`` in a ``stacked_*.fits`` (or any other generated
+    FITS) pinpoints the observer's location, so every FITS target is reduced to
+    the nearest whole degree (see :func:`starbash.fits.sanitize_site_coordinates`).
+    This runs inside the task's action -- before doit snapshots target state -- so
+    the rounded values are what downstream tasks and doit's incremental checks
+    see, and it is independent of whether a citation was configured.
+
+    Best-effort: a file that cannot be rewritten is logged and skipped so PII
+    scrubbing never fails an otherwise-good run.
+    """
+    for out_path in getattr(task, "targets", None) or []:
+        resolved = resolve_fits_variant(out_path)
+        if resolved.suffix.lower() not in (".fit", ".fits") or not resolved.exists():
+            continue
+        try:
+            sanitize_site_coordinates(resolved)
+        except Exception as exc:  # noqa: BLE001 - best-effort PII scrub
+            logging.debug("Failed to round site coordinates in %s: %s", resolved, exc)
+
+
 def _stamp_task_attribution(task: Task, meta: dict[str, Any]) -> None:
     """Stamp ``ATTRSESS`` on stacked FITS and ``ATTRPROC`` / EXIF on terminal outputs.
 
@@ -581,6 +608,7 @@ class ToolAction(BaseAction):
             # Siril may have written a FITS sibling (.fits for a declared .fit);
             # bring it to the declared spelling before doit checks its targets.
             _normalize_declared_outputs(self.task.meta)
+            _sanitize_output_headers(self.task)
             _stamp_task_attribution(self.task, self.task.meta)
         except OSError as e:
             error = FilesystemUnavailableError(
