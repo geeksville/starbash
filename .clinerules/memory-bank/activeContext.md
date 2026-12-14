@@ -1,5 +1,43 @@
 # Active Context
 
+## Current work focus — `test-integration` selected an unlicensed rc-astro instead of the GraXpert fallback (**fixed 2026-12-14**)
+
+`just test-integration` failed on the user's machine at
+`tests/integration/test_workflow.py::TestProcessAutoWorkflow::test_verify_process_auto_executes`
+with `Failed` rows for every `blur_exterminator` (`rc-astro` bxt): "BlurXTerminator is not
+licensed on this computer".  The run *should* have fallen back to the free GraXpert
+implementations of the `deblur`/`denoise` roles (`deconv-obj` / `grax-denoise`) — and it
+does, but only when the tool is known to be unavailable.
+
+- **Root cause: a cross-test cache leak, not a product bug.**  `Tool.is_available` caches
+  its answer per process, and `tests/integration/test_import_url.py`'s
+  `real_tool_config_home` fixture deliberately restores the machine's real config home for
+  its one test (so StarNet + the rc-astro licence are visible) — but re-probed the tools
+  only on the way *in*.  When it handed the isolated config home back, the cached
+  "licensed"/"configured" answers stayed, so `test_workflow.py` (which collects and runs
+  *after* it, alphabetically, and never touches the real home) planned against an rc-astro
+  it cannot run.  `tests/conftest.py` hides `XDG_CONFIG_HOME`, which is exactly why the
+  real probe says *licensed* while the real run says *not licensed*.
+- **Fix.**  New `tests/conftest.py::invalidate_config_home_tools()` (+ `CONFIG_HOME_TOOLS`)
+  re-probes `starnet`/`rc-astro`; `real_tool_config_home` now swaps the env with
+  `monkeypatch.context()` and calls it both before the run *and* after the isolated home is
+  restored; `test_workflow.py::workflow_environment` calls it too, so the module always
+  plans against its own (isolated) environment.  Availability is a per-process cache, so a
+  config-home swap has to invalidate it in *both* directions.
+- **Regression test.**  `test_import_url.py::test_real_tool_config_home_does_not_leak_tool_availability`
+  (runs right after the import test, same module) asserts the cached answer still matches a
+  *fresh* probe rather than a literal value, so it holds whether or not the machine has
+  these tools at all.  Verified it fails ("starnet leaked True") with the teardown
+  invalidation removed.
+- **Verified.**  `just test-integration`: **15 passed in 2775.99s (0:46:15)** — the fallback
+  does real GraXpert deconvolution/denoise, so it is ~7x slower than the old instant
+  rc-astro failure.  Live evidence in the run's `processed/<target>/`:
+  `dco_bk_crop_stacked*.fits` + `denoise_dco_*.fits` present, no `bx_*`/`nx_*`;
+  `ic434/.starbash/run-log.toml` records `deconv-obj`/`grax-denoise` and no
+  `blur_exterminator`.  `just lint` clean; `test_stage_roles.py` + `test_tool.py` 189 passed.
+- **Note.**  This is the integration suite exercising the 2026-12-13 rc-astro licence probe
+  on a *licensed* dev machine: without the leak fix the probe's own correctness is masked.
+
 ## Current work focus — doit's swallowed "exit code 3" surfaced, and batch-level stage conflicts auto-resolved (**fixed 2026-12-14**)
 
 Sentry **STARBASH-4F** (`RuntimeError: doit processing failed with exit code 3`,

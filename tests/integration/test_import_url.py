@@ -71,19 +71,28 @@ def real_tool_config_home(monkeypatch):
     and - because ``merge_stars`` blends StarNet's star layer back in - leave no
     ``merged_SHO.jpg`` at all.  This end-to-end test wants the real toolchain, so it
     restores the original environment and re-probes the affected tools.
-    """
-    from starbash.tool import tools
-    from tests.conftest import REAL_CONFIG_HOME_ENV
 
-    for name, value in REAL_CONFIG_HOME_ENV.items():
-        if value is None:
-            monkeypatch.delenv(name, raising=False)
-        else:
-            monkeypatch.setenv(name, value)
-    # Availability is cached per process; drop the answers probed under the
-    # redirected config home before the run plans its stages.
-    for key in ("starnet", "rc-astro"):
-        tools[key].invalidate_availability()
+    The re-probe happens on the way out too, once the isolated home is back in place:
+    otherwise the "licensed"/"configured" answers probed here would leak into every
+    later test in the session, and ``test_workflow.py`` - which runs under the isolated
+    home - would select an rc-astro it cannot run instead of falling back to the free
+    GraXpert implementations (that is how the auto-workflow test failed 2026-12-14).
+    """
+    from tests.conftest import REAL_CONFIG_HOME_ENV, invalidate_config_home_tools
+
+    with monkeypatch.context() as config_home:
+        for name, value in REAL_CONFIG_HOME_ENV.items():
+            if value is None:
+                config_home.delenv(name, raising=False)
+            else:
+                config_home.setenv(name, value)
+        # Availability is cached per process; drop the answers probed under the
+        # redirected config home before the run plans its stages.
+        invalidate_config_home_tools()
+        yield
+    # The isolated config home is back, so the answers probed above no longer
+    # describe it - drop them before any later test plans its stages.
+    invalidate_config_home_tools()
 
 
 @pytest.mark.usefixtures("mock_analytics", "real_tool_config_home")
@@ -115,3 +124,33 @@ def test_import_url_generates_merged_sho_thumbnail(setup_test_environment, tmp_p
         f"{sorted(str(p.relative_to(processed_dir)) for p in processed_dir.rglob('*.jpg'))}"
     )
     assert thumbnails[0].stat().st_size > 0, f"{EXPECTED_THUMBNAIL} should not be empty"
+
+
+def test_real_tool_config_home_does_not_leak_tool_availability():
+    """The fixture above must drop the availability it probed under the real home.
+
+    ``real_tool_config_home`` restores the machine's config home for one test, which
+    makes StarNet look configured and rc-astro licensed - and availability is cached
+    per process.  If that cached answer survived the fixture, every later test in the
+    session would plan against a toolchain it cannot run: ``test_workflow.py`` would
+    select ``blur_exterminator`` and fail at run time instead of falling back to the
+    free GraXpert ``deconv-obj`` (the 2026-12-14 auto-workflow failure).  Assert the
+    cached answer still matches a fresh probe under the isolated home, rather than a
+    literal value, so this holds whether or not the machine has these tools at all.
+
+    Relies on running *after* the test above (pytest keeps a module's definition
+    order), which is what puts a real-home probe in the cache to leak.
+    """
+
+    from starbash.tool import tools
+    from tests.conftest import CONFIG_HOME_TOOLS
+
+    for key in CONFIG_HOME_TOOLS:
+        tool = tools[key]
+        cached = tool.is_available
+        tool.invalidate_availability()
+        fresh = tool.is_available
+        assert cached == fresh, (
+            f"'{key}' kept a stale availability ({cached}) from the config home the "
+            f"fixture probed; a fresh probe under the isolated home says {fresh}"
+        )

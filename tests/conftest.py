@@ -49,6 +49,29 @@ _SIRIL_CONFIG_HOME = Path(tempfile.mkdtemp(prefix="starbash-tests-siril-config-"
 for _config_home_var in REAL_CONFIG_HOME_ENV:
     os.environ[_config_home_var] = str(_SIRIL_CONFIG_HOME)
 
+#: Tools whose *availability* is decided by something inside the config home:
+#: StarNet is a Siril plugin configured through Siril's ``starnet_exe`` setting, and
+#: rc-astro keeps its licence (and models) in ``$XDG_CONFIG_HOME/RC-Astro/``.  A test
+#: that swaps the config home must re-probe them, because availability is cached per
+#: process: a stale "available" answer outlives the environment it was probed in, and
+#: a later test then plans a stage against a tool that cannot actually run there.
+CONFIG_HOME_TOOLS: tuple[str, ...] = ("starnet", "rc-astro")
+
+
+def invalidate_config_home_tools() -> None:
+    """Re-probe the tools whose configuration lives under the config home.
+
+    Call this both after putting the machine's real config home back *and* after
+    restoring the isolated one, so the cached answer always describes the environment
+    the next test will actually run in.  Imported lazily: this module is imported
+    before pytest configures, and must not pull the app in early.
+    """
+    from starbash.tool import tools
+
+    for key in CONFIG_HOME_TOOLS:
+        tools[key].invalidate_availability()
+
+
 # Qt tests (marked `gui`) must never need a display.  Set this before any
 # QApplication is created so `pytest -m gui` works on headless CI runners.
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

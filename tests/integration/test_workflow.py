@@ -64,6 +64,18 @@ def workflow_environment(tmp_path_factory, test_data_dir):
         config_dir, data_dir, cache_dir_override=cache_dir, documents_dir_override=documents_dir
     )
 
+    # Plan against *this* module's environment.  `tests/conftest.py` hides the
+    # machine's config home, so here StarNet is unconfigured and rc-astro is
+    # unlicensed, and the run must fall back to the free GraXpert implementations of
+    # the 'deblur'/'denoise' roles (deconv-obj / grax-denoise) rather than select an
+    # rc-astro that would fail mid-run and abandon the target.  Availability is cached
+    # per process, so re-probe: a test that ran earlier in the session and restored
+    # the real config home (`test_import_url.py`) would otherwise leak a "licensed"
+    # answer in.
+    from tests.conftest import invalidate_config_home_tools
+
+    invalidate_config_home_tools()
+
     yield {
         "config_dir": config_dir,
         "data_dir": data_dir,
