@@ -124,6 +124,20 @@ def _layout(widget: Any) -> Any:
     return layout
 
 
+def _settle_sessions(page: Any, qtbot: Any) -> None:
+    """Wait for the page's asynchronous session load to land.
+
+    ``refresh()`` shows the stage list immediately and adds the Sessions group only
+    when the off-thread ``sessions.toml`` parse finishes.  That completion calls
+    ``_rebuild_tree()``, which *replaces the tree items and clears the selection*, so a
+    test that selects a row (or holds an item reference) while the load is still in
+    flight has that selection silently wiped and the option editor hidden.  On an idle
+    machine the read usually wins the race; on a loaded xdist worker it does not - which
+    is the ``test_editor_pane_is_hidden_until_a_row_is_selected`` flake (2026-12-14).
+    """
+    qtbot.waitUntil(lambda: page._pending_sessions_path is None, timeout=3000)
+
+
 # --- service layer ---------------------------------------------------------
 
 
@@ -506,6 +520,10 @@ def test_overridden_values_are_bright_and_defaults_dim(qtbot, app_context, proce
     qtbot.addWidget(page)
     page.refresh()
 
+    # The rows are read (and one re-rendered) below, so the tree must be final:
+    # a rebuild landing mid-test would leave the held reference stale.
+    _settle_sessions(page, qtbot)
+
     overridden = page._param_items[("crop", "crop_width")]
     default = page._param_items[("crop", "crop_height")]
     assert overridden.foreground(1).color() == _OVERRIDE_COLOR
@@ -526,6 +544,7 @@ def test_editor_uses_use_default_and_edit_override_tabs(qtbot, app_context, proc
     qtbot.addWidget(page)
     page.refresh()
     page.show()
+    _settle_sessions(page, qtbot)
 
     # A not-overridden option opens on "Use default".
     page._tree.setCurrentItem(page._param_items[("crop", "crop_height")])
@@ -567,6 +586,7 @@ def test_option_editor_is_tall_enough_for_the_tab_pane(qtbot, app_context, proce
     page.show()
     page.refresh()
     qtbot.waitExposed(page)
+    _settle_sessions(page, qtbot)
 
     page._tree.setCurrentItem(page._param_items[("crop", "crop_height")])
     qtbot.wait(20)
@@ -590,6 +610,7 @@ def test_editor_pane_is_hidden_until_a_row_is_selected(qtbot, app_context, proce
     page.show()
     page.refresh()
     qtbot.waitExposed(page)
+    _settle_sessions(page, qtbot)
     qtbot.wait(20)
 
     # A freshly refreshed tree has no selection, so the pane stays hidden.
@@ -613,6 +634,51 @@ def test_editor_pane_is_hidden_until_a_row_is_selected(qtbot, app_context, proce
     qtbot.wait(20)
     assert page._tree.selectedItems() == []
     assert page._editor.isVisible() is False
+
+
+def test_a_selection_survives_a_late_session_load(qtbot, app_context, processed_repo, monkeypatch):
+    """Regression: the async sessions rebuild must not wipe a selection made meanwhile.
+
+    ``refresh()`` shows the stage list immediately and rebuilds the tree when the
+    off-thread ``sessions.toml`` parse lands (``_on_sessions_loaded`` →
+    ``_rebuild_tree()``).  That rebuild replaces the tree items and clears the
+    selection, so a selection made while the load is still in flight is silently lost
+    and the option editor hidden again - the
+    ``test_editor_pane_is_hidden_until_a_row_is_selected`` flake (2026-12-14), which only
+    showed on a loaded xdist worker.  Delaying the job makes that ordering deterministic
+    instead of a race.
+    """
+    import time
+
+    from starbash.ui.qt.pages import targets as targets_mod
+
+    real_job = targets_mod._load_session_options_job
+
+    def slow_job(_report: Any, _token: Any, *, path: str) -> list[Any]:
+        time.sleep(0.3)
+        return real_job(_report, _token, path=path)
+
+    monkeypatch.setattr(targets_mod, "_load_session_options_job", slow_job)
+
+    _make_target(processed_repo)
+    app_context.selection.set_targets(["sh2126"])
+    page = TargetsPage(app_context, None)
+    qtbot.addWidget(page)
+    page.resize(1000, 800)
+    page.show()
+    page.refresh()
+    qtbot.waitExposed(page)
+
+    # The load is still in flight; waiting for it first is what keeps the selection.
+    _settle_sessions(page, qtbot)
+    page._tree.setCurrentItem(page._stage_items["crop"])
+    assert page._editor.isVisible() is True
+
+    # ...and it stays selected once the load has landed.
+    qtbot.waitUntil(lambda: page._pending_sessions_path is None, timeout=3000)
+    qtbot.wait(20)
+    assert page._editor.isVisible() is True
+    assert page._tree.selectedItems() != []
 
 
 def test_columns_are_separated_by_a_horizontal_gap(qtbot, app_context, processed_repo):
@@ -802,6 +868,7 @@ def test_target_link_opens_on_activate_not_on_click(
     page = TargetsPage(app_context, None)
     qtbot.addWidget(page)
     page.refresh()
+    _settle_sessions(page, qtbot)
 
     crop = page._stage_items["crop"]
     index = page._tree.indexFromItem(crop, 0)
@@ -871,7 +938,7 @@ def _refresh_and_wait(page: Any, qtbot: Any, name: str = "sh2126") -> Any:
     page.show()
     page.refresh()
     qtbot.waitExposed(page)
-    qtbot.waitUntil(lambda: page._pending_sessions_path is None, timeout=3000)
+    _settle_sessions(page, qtbot)
     return page
 
 

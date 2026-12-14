@@ -1,5 +1,37 @@
 # Active Context
 
+## Current work focus — `test_editor_pane_is_hidden_until_a_row_is_selected` flake: the async sessions rebuild (**fixed 2026-12-14**)
+
+`just test` failed once under xdist (`gw28`) at
+`tests/unit/test_targets_page.py::test_editor_pane_is_hidden_until_a_row_is_selected`:
+`assert page._editor.isVisible() is True` → `assert False is True`.  It passes in
+isolation, and it is *not* related to the config-home leak above (that is
+`test_workflow.py`).
+
+- **Root cause: a race in the *test*, not in the page.**  `TargetsPage.refresh()` shows
+  the stage list synchronously but parses `sessions.toml` off the GUI thread
+  (`_request_sessions` → `run_async`); its completion calls `_on_sessions_loaded` →
+  `_rebuild_tree()`, which *replaces the tree items and clears the selection*.  The test
+  selected the `crop` row and then asserted visibility: if the rebuild landed in the
+  `qtbot.wait(20)` between them the selection was wiped, `_clear_editor()` ran and
+  `_detail` was hidden.  On an idle machine the file read wins the race; on a loaded
+  xdist worker it does not.
+- **Reproduced deterministically.**  Delaying `_load_session_options_job` (monkeypatch,
+  `time.sleep(0.3)`) fixes the ordering: select, then let the load land → the editor is
+  hidden even though the row was selected.
+- **Fix (test-side).**  New `_settle_sessions(page, qtbot)` helper
+  (`waitUntil(page._pending_sessions_path is None)`) — the wait `_refresh_and_wait`
+  already used inline, now shared — called after `refresh()` in the five tests that then
+  *touch* the tree: the two editor-tab/tall-enough tests, the failing one,
+  `test_overridden_values_are_bright_and_defaults_dim` (holds an item reference across a
+  `_refresh_param_row`) and `test_target_link_opens_on_activate_not_on_click` (holds an
+  index across two emitted signals).  Tests that only *re-read* `_stage_items` /
+  `_param_items` after the rebuild are safe — it re-renders from `_current`.
+- **Regression test.**  `test_a_selection_survives_a_late_session_load` is the
+  delayed-job scenario above; verified it fails with the `_settle_sessions` call removed.
+- **Verified.**  `tests/unit/test_targets_page.py` × 5 under xdist: 38 passed each run;
+  `just lint` clean.
+
 ## Current work focus — `test-integration` selected an unlicensed rc-astro instead of the GraXpert fallback (**fixed 2026-12-14**)
 
 `just test-integration` failed on the user's machine at
