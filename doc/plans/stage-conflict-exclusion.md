@@ -98,3 +98,49 @@ work it used to skip — m20 accumulates 6 rc-astro runs plus 2 StarNet runs, so
 
 `just lint` clean (basedpyright 0 errors); full unit suite **1381 passed, 1
 skipped**.
+
+## Follow-up — the same rule now runs across a whole *batch* (2026-12-14)
+
+Sentry **STARBASH-4F** (`RuntimeError: doit processing failed with exit code 3`,
+release 0.3.11) exposed a gap: `_build_target_tasks` resolves a conflict *within
+one target/session graph*, but **masters are built one session at a time and then
+run as a single doit invocation** (`run_master_stages` → `_create_masters_by_type`
+→ `_create_tasks(sessions, [None])`). Two *different* sessions producing the same
+master file were therefore never compared, and doit refuses such a graph outright:
+
+```
+ERROR: Two different tasks can't have a common target.
+       '…/master_bias_gain0.fit' is a target for master_bias_s43 and master_bias_s41.
+```
+
+Exit code 3 means "error before task execution started", so nothing ran and the
+bare number reached the crash reporter (the actual cause went to stderr and was
+lost). Two changes:
+
+* **`StarbashDoit.run` now captures what doit swallows.** `doit.doit_cmd.DoitMain.run`
+  catches every exception, prints it and returns `3`. A new private
+  `_CapturingRun(Run)` records that exception on the task loader
+  (`StarbashDoit.last_error`) before re-raising, and `_run_jobs` appends it to the
+  `RuntimeError` message and chains it (`from cause`). The opaque "exit code 3"
+  now reads with the real cause.
+* **`Processing._resolve_batch_conflicts(tasks)`** applies the *same* rule as the
+  per-graph resolver, now to the assembled batch, before `doit.set_tasks()`: a file
+  is produced by the **first** task that claims it (the batch is in priority order)
+  and later claimants are dropped, with a warning. A task consuming a file that
+  only a dropped task would have produced is dropped too; a file the loser shared
+  with the winner is still produced by the winner, so its consumers keep running.
+
+Note: this deliberately prunes at the *batch* level, where each lost file has a
+winner, so the caveat in *Fix* above (a `file_dep` cannot tell "file is gone" from
+"file is now produced by the survivor") does not apply — the orphan check only
+looks at files this batch itself produces, and only those with **no** surviving
+producer.
+
+Tests: `tests/unit/test_processing.py::TestRunAllTasksResolvesBatchConflicts`
+(duplicate producers keep the first; unrelated tasks pass through; a lost unique
+output drops its consumer; a shared output keeps its consumers; `_run_all_tasks`
+dedupes before handing to doit; the STARBASH-4F shape runs instead of aborting) and
+`TestRunJobsReportsDoitError` (the captured cause is included and chained), plus
+`tests/unit/test_doit.py::TestDoitIntegration::test_duplicate_target_run_reports_the_conflict`.
+`just lint` clean (basedpyright 0 errors); 1349 unit tests pass (`-m "not gui"`),
+283 gui tests pass.

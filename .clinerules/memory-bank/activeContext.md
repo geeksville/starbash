@@ -1,5 +1,56 @@
 # Active Context
 
+## Current work focus — doit's swallowed "exit code 3" surfaced, and batch-level stage conflicts auto-resolved (**fixed 2026-12-14**)
+
+Sentry **STARBASH-4F** (`RuntimeError: doit processing failed with exit code 3`,
+release 0.3.11, Windows/conda) was the *opaque* face of a real problem. Reproduced,
+exit code 3 is doit's own task-graph validation (`TaskControl.__init__` →
+`set_implicit_deps`):
+
+```
+ERROR: Two different tasks can't have a common target.
+       '…/master_bias_gain0.fit' is a target for master_bias_s43 and master_bias_s41.
+```
+
+- **Root cause.** A file may only be written by one stage. `_build_target_tasks`
+  resolves that **within one target/session graph** (see
+  `doc/plans/stage-conflict-exclusion.md`), but **masters are built one session at a
+  time and then run as ONE doit invocation** (`run_master_stages` →
+  `_create_masters_by_type` → `_create_tasks(sessions, [None])`). Two different
+  sessions claiming the same master file were never compared, so doit rejected the
+  whole graph — *before any task ran* — and the actual cause went to stderr.
+- **Why it looked like a crash.** `doit.doit_cmd.DoitMain.run` catches every
+  exception, prints it and returns `3`; `_run_jobs` only saw the bare number (the
+  code even carried a `FIXME` about it) and raised a message-less `RuntimeError`,
+  which `analytics_exception` reports to Sentry.
+- **Fix 1 — capture what doit swallows** (`src/starbash/doit.py`,
+  `src/starbash/processing.py`). New private `_CapturingRun(Run)` (registered under
+  `name = "run"` via `_StarbashDoitMain(DoitMain).DOIT_CMDS`) records the exception
+  on the task loader (`StarbashDoit.last_error`, reset each `run()`) before
+  re-raising; `_run_jobs` appends it to the `RuntimeError` and chains it with
+  `from cause`. The message now names the file and both tasks.
+- **Fix 2 — extend the priority rule to the whole batch**
+  (`Processing._resolve_batch_conflicts`, called from `_run_all_tasks` before
+  `doit.set_tasks`). First producer of each output file wins (batch is in priority
+  order); later claimants are dropped with a warning. A task consuming a file only a
+  dropped task would have made is dropped too; a file the loser *shared* with the
+  winner is still produced by the winner, so its consumers keep running. So the run
+  self-heals instead of aborting. This is deliberately a *batch* prune: every lost
+  file has a surviving producer, so the per-graph caveat ("can't tell 'file is gone'
+  from 'file is now produced by the survivor'") does not apply.
+- **Tests.** `tests/unit/test_doit.py::TestDoitIntegration` (duplicate target → 3,
+  `last_error` is `InvalidTask` naming file + both tasks; a run clears a stale
+  error); `tests/unit/test_processing.py::TestRunAllTasksResolvesBatchConflicts`
+  (dedupe, pass-through, lost-unique-output cascades, shared output keeps consumers,
+  `_run_all_tasks` dedupes before doit, STARBASH-4F shape runs) and
+  `TestRunJobsReportsDoitError` (cause included + chained).
+- **Verified.** `just lint` clean (basedpyright 0 errors); 1349 unit tests pass
+  (`-m "not gui"`), 283 gui tests pass. Design record:
+  `doc/plans/stage-conflict-exclusion.md` → *Follow-up (2026-12-14)*.
+- **Not done.** The conflicting sessions themselves are untouched — the first session
+  in selection order wins the master file; the drop is logged, not persisted to the
+  session's `[stages]` config.
+
 ## Current work focus — broadband stack's `.fits` members self-linked, `setref` failed (**fixed 2026-12-13**)
 
 The first real `sb process auto` on ngc7822 — the whole point of

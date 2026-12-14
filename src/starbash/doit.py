@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from doit.action import BaseAction, TaskFailed
 from doit.cmd_base import TaskLoader2
+from doit.cmd_run import Run
 from doit.doit_cmd import DoitMain
 from doit.exceptions import BaseFail
 from doit.reporter import ConsoleReporter
@@ -816,12 +817,49 @@ class MyReporter(ConsoleReporter):
             self.processing = first.meta and first.meta["processing"]
 
 
+class _CapturingRun(Run):
+    """doit's ``run`` command that keeps the exception ``DoitMain`` swallows.
+
+    ``DoitMain.run()`` catches every exception raised while the task graph is
+    loaded and prepared, prints it and returns exit code 3 ("error before task
+    execution starts").  The caller then only ever sees the bare number -- which
+    is why a real, actionable problem (two stages claiming the same output file,
+    a dependency on a task that does not exist, ...) reached the user -- and the
+    crash reporter -- as an opaque ``doit processing failed with exit code 3``.
+    Recording the exception on the task loader lets :meth:`StarbashDoit.run`
+    report what actually broke.
+    """
+
+    # ``DoitMain`` builds this command itself and finds it by name, so it must
+    # register under the ordinary ``run`` name.
+    name = "run"
+
+    def parse_execute(self, in_args: list[str]) -> int:
+        try:
+            return super().parse_execute(in_args)
+        except BaseException as exc:  # noqa: BLE001 - re-raised; also kept for the caller
+            loader = self.loader
+            if isinstance(loader, StarbashDoit):
+                loader.last_error = exc
+            raise
+
+
+class _StarbashDoitMain(DoitMain):
+    """``DoitMain`` whose ``run`` command reports what it would have swallowed."""
+
+    DOIT_CMDS = tuple(_CapturingRun if cmd is Run else cmd for cmd in DoitMain.DOIT_CMDS)
+
+
 class StarbashDoit(TaskLoader2):
     """The starbash wrapper for doit invocation."""
 
     def __init__(self):
         super().__init__()
         self.dicts: dict[str, TaskDict] = {}
+        #: The exception doit swallowed during the last :meth:`run`, if any.
+        #: ``DoitMain`` converts a bad task graph (exit code 3) into a bare
+        #: number; this is the only description of *why* it did.
+        self.last_error: BaseException | None = None
 
         # For early testing
         # self.add_task(my_builtin_task)
@@ -853,7 +891,8 @@ class StarbashDoit(TaskLoader2):
         Returns:
             Exit code from doit command (0 for success)
         """
-        main = DoitMain(self)
+        self.last_error = None
+        main = _StarbashDoitMain(self)
         return main.run(args)
 
     def setup(self, opt_values: Any) -> None:

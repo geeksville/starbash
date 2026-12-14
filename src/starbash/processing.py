@@ -408,12 +408,80 @@ class Processing(ProcessingLike):
                 target that has not run yet.  That caller prunes once at the end
                 of the whole run instead.
         """
+        tasks = self._resolve_batch_conflicts(tasks)
         self.doit.set_tasks(tasks)
         self.results.clear()
         self._run_jobs()
         if prune:
             cleanup_old_contexts()
         return self.results
+
+    @staticmethod
+    def _resolve_batch_conflicts(tasks: list[TaskDict]) -> list[TaskDict]:
+        """Drop tasks that lose an output-file conflict across a whole batch.
+
+        ``_build_target_tasks`` already resolves a conflict *within* one
+        target/session graph: it excludes the losing stage and rebuilds, so only
+        the winner's branch is ever created.  Masters, however, are built one
+        session at a time and then executed as a *single* doit invocation
+        (``run_master_stages`` aggregates every session of a type), so two
+        different sessions can still claim the same output file.  doit refuses to
+        run such a graph at all -- "Two different tasks can't have a common
+        target" -- which aborted the entire run (Sentry STARBASH-4F).
+
+        Apply the same rule the per-graph resolver uses, now across the batch: a
+        file is produced by the first task that claims it (the batch is in
+        priority order) and any later claimant is dropped.  A task that consumes
+        a file which only a dropped task would have produced is dropped too, so
+        nothing is left waiting on a file that will never appear.  A file the
+        loser shared with the winner is still produced by the winner, so its
+        consumers keep running.
+        """
+        if not tasks:
+            return tasks
+
+        # The first producer of each output file wins (tasks are in priority order).
+        winner: dict[str, str] = {}
+        for task in tasks:
+            for target in task.get("targets", []):
+                winner.setdefault(target, task["name"])
+
+        kept: dict[str, TaskDict] = {task["name"]: task for task in tasks}
+        for task in tasks:
+            if any(winner[target] != task["name"] for target in task.get("targets", [])):
+                del kept[task["name"]]
+
+        # Cascade: a dropped producer may have had an output no survivor makes, so
+        # anything consuming such a file has to go as well.  Only files this batch
+        # itself produces can become orphaned -- a dependency on an input or a
+        # master from another batch is untouched.
+        all_targets = {target for task in tasks for target in task.get("targets", [])}
+        produced = {target for task in kept.values() for target in task.get("targets", [])}
+        orphaned = all_targets - produced
+        while orphaned:
+            losers = [
+                name
+                for name, task in kept.items()
+                if any(dep in orphaned for dep in (task.get("file_dep") or []))
+            ]
+            if not losers:
+                break
+            for name in losers:
+                del kept[name]
+            produced = {t for task in kept.values() for t in task.get("targets", [])}
+            orphaned = all_targets - produced
+
+        if len(kept) == len(tasks):
+            return tasks
+
+        dropped = [task["name"] for task in tasks if task["name"] not in kept]
+        logging.warning(
+            "Skipping %d task(s) that would rewrite a file another task in this run "
+            "already produces: %s",
+            len(dropped),
+            ", ".join(dropped),
+        )
+        return [task for task in tasks if task["name"] in kept]
 
     def _create_tasks(
         self, sessions: list[SessionRow], targets: list[str | None]
@@ -1027,11 +1095,19 @@ class Processing(ProcessingLike):
         # Start with a blank task list next time
         self.doit.dicts.clear()
 
-        # FIXME - it would be better to call a doit entrypoint that lets us catch the actual Doit exception directly
-        if (
-            result_code != 0 and result_code != 1
-        ):  # 1 means a task failed, we just include that failure in our list of results
-            raise RuntimeError(f"doit processing failed with exit code {result_code}")
+        # 0 means success; 1 means a task failed, and we just include that failure in
+        # our list of results.  Anything else (2 = error while running a task, 3 =
+        # error before execution started) means doit rejected the graph and ran
+        # nothing.  ``DoitMain`` swallows the exception that caused that, so the
+        # ``last_error`` our StarbashDoit now captures is the only description of
+        # *why* -- e.g. "Two different tasks can't have a common target" when two
+        # stages claim the same output file.
+        if result_code != 0 and result_code != 1:
+            cause = getattr(self.doit, "last_error", None)
+            detail = f": {cause}" if cause is not None else ""
+            raise RuntimeError(
+                f"doit processing failed with exit code {result_code}{detail}"
+            ) from cause
 
     def _job_to_tasks(self, job_name: str, target: str | None) -> None:
         """Do processing for a particular target/master

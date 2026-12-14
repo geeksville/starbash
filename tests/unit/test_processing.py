@@ -1324,6 +1324,169 @@ class TestRunAllTasksPrune:
         assert calls == []
 
 
+class TestRunAllTasksResolvesBatchConflicts:
+    """A batch is deduplicated before it reaches doit, so it is never rejected.
+
+    Regression (Sentry STARBASH-4F): masters from several sessions run as one
+    doit invocation, so two sessions claiming the same output file used to make
+    doit refuse the whole graph ("Two different tasks can't have a common
+    target") and abort the run.  The per-graph rule (first producer wins) is now
+    applied to the assembled batch as well.
+    """
+
+    @staticmethod
+    def _task(name: str, targets: list[str], file_dep: list[str] | None = None) -> dict:
+        return {"name": name, "targets": list(targets), "file_dep": list(file_dep or [])}
+
+    def test_duplicate_producers_keep_the_first(self):
+        from starbash.processing import Processing
+
+        shared = "/out/master_bias_gain0.fit"
+        result = Processing._resolve_batch_conflicts(
+            [self._task("master_bias_s1", [shared]), self._task("master_bias_s2", [shared])]
+        )
+
+        assert [t["name"] for t in result] == ["master_bias_s1"]
+
+    def test_unrelated_tasks_pass_through_unchanged(self):
+        from starbash.processing import Processing
+
+        tasks = [self._task("a", ["/out/a.fit"]), self._task("b", ["/out/b.fit"])]
+
+        # The very same objects come back (no copy, no reordering).
+        assert Processing._resolve_batch_conflicts(tasks) == tasks
+
+    def test_consumer_of_a_lost_unique_output_is_dropped(self):
+        """A file only the loser makes never appears, so its consumer must go."""
+        from starbash.processing import Processing
+
+        winner = self._task("win", ["/out/x.fit"])
+        loser = self._task("lose", ["/out/x.fit", "/out/z.fit"])
+        consumer = self._task("consumer", ["/out/w.fit"], file_dep=["/out/z.fit"])
+
+        assert [
+            t["name"] for t in Processing._resolve_batch_conflicts([winner, loser, consumer])
+        ] == ["win"]
+
+    def test_a_shared_output_keeps_its_consumers(self):
+        """The winner still makes the shared file, so a reader of it survives."""
+        from starbash.processing import Processing
+
+        winner = self._task("win", ["/out/x.fit"])
+        loser = self._task("lose", ["/out/x.fit"])
+        consumer = self._task("consumer", ["/out/w.fit"], file_dep=["/out/x.fit"])
+
+        assert [
+            t["name"] for t in Processing._resolve_batch_conflicts([winner, loser, consumer])
+        ] == [
+            "win",
+            "consumer",
+        ]
+
+    def test_run_all_tasks_deduplicates_before_handing_to_doit(self, monkeypatch):
+        from starbash.processing import Processing
+
+        proc: Any = Processing.__new__(Processing)
+        proc.results = []
+        proc._built_tasks = []
+        seen: list[list[str]] = []
+
+        class FakeDoit:
+            def set_tasks(self, tasks: list[dict]) -> None:
+                seen.append([t["name"] for t in tasks])
+
+        proc.doit = FakeDoit()
+        proc._run_jobs = lambda: None  # type: ignore[method-assign]
+        monkeypatch.setattr("starbash.processing.cleanup_old_contexts", lambda: None)
+
+        shared = "/out/master_bias_gain0.fit"
+        proc._run_all_tasks(
+            [self._task("master_bias_s1", [shared]), self._task("master_bias_s2", [shared])]
+        )
+
+        # Only the winner reached doit.
+        assert seen == [["master_bias_s1"]]
+
+    def test_a_conflicting_batch_runs_instead_of_aborting(self):
+        """The exact STARBASH-4F shape: two producers, one file, one real run."""
+        from starbash.doit import StarbashDoit
+        from starbash.processing import Processing
+
+        proc: Any = Processing.__new__(Processing)
+        proc.results = []
+        proc._built_tasks = []
+        proc.context = {}
+        proc.doit = StarbashDoit()
+
+        def master(name: str) -> dict:
+            return {
+                "name": name,
+                "file_dep": [],
+                "targets": ["/out/master_bias_gain0.fit"],
+                "actions": None,
+                "uptodate": [True],
+                "meta": {"stage": {"name": "master_bias"}, "context": {}, "processing": proc},
+            }
+
+        proc._run_all_tasks([master("master_bias_s1"), master("master_bias_s2")], prune=False)
+
+        # Didn't raise, and doit saw a valid graph (no swallowed exception).
+        assert proc.doit.last_error is None
+
+
+class TestRunJobsReportsDoitError:
+    """An opaque "exit code 3" must carry the doit exception that caused it.
+
+    Regression (Sentry STARBASH-4F): ``DoitMain`` swallows the exception behind
+    exit code 3, so ``_run_jobs`` raised a bare "doit processing failed with exit
+    code 3" -- a message that says nothing about the real problem (here: two
+    stages claiming the same output file).
+    """
+
+    @staticmethod
+    def _processing(result_code: int, last_error: BaseException | None) -> Any:
+        from starbash.processing import Processing
+
+        proc: Any = Processing.__new__(Processing)
+        proc._built_tasks = []
+
+        class FakeDoit:
+            def __init__(self) -> None:
+                self.dicts: dict[str, Any] = {}
+                self.last_error = last_error
+
+            def add_task(self, task: dict) -> None:
+                self.dicts[task["name"]] = task
+
+            def run(self, args: list[str]) -> int:
+                return result_code
+
+        proc.doit = FakeDoit()
+        return proc
+
+    def test_the_captured_cause_is_included(self, monkeypatch):
+        monkeypatch.setattr("starbash.processing.to_tree", lambda tasks: "")
+        monkeypatch.setattr("starbash.processing.to_rich_string", lambda tree: tree)
+
+        cause = ValueError("Two different tasks can't have a common target.")
+        proc = self._processing(3, cause)
+
+        with pytest.raises(RuntimeError, match="common target") as excinfo:
+            proc._run_jobs()
+
+        # The real exception is chained, so a reporter shows it as the cause.
+        assert excinfo.value.__cause__ is cause
+
+    def test_without_a_captured_error_the_plain_message_is_kept(self, monkeypatch):
+        monkeypatch.setattr("starbash.processing.to_tree", lambda tasks: "")
+        monkeypatch.setattr("starbash.processing.to_rich_string", lambda tree: tree)
+
+        proc = self._processing(3, None)
+
+        with pytest.raises(RuntimeError, match=r"exit code 3$"):
+            proc._run_jobs()
+
+
 class TestPublishMasterCull:
     """Tests for Processing._publish_master_cull()."""
 

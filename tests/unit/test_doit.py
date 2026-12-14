@@ -522,6 +522,43 @@ class TestDoitIntegration:
         # Should show an error message
         assert len(captured.err) > 0
 
+    def test_duplicate_target_run_reports_the_conflict(self, capsys):
+        """doit rejects two tasks claiming one output file -- and we can say why.
+
+        Regression (Sentry STARBASH-4F): ``DoitMain.run`` swallows the
+        ``InvalidTask`` it raises for a shared target and returns exit code 3, so
+        a caller only saw the opaque "doit processing failed with exit code 3".
+        The captured exception has to name the file and the two tasks.
+        """
+        from doit.exceptions import InvalidTask
+
+        doit = StarbashDoit()
+        shared = "/out/stacked.fits"
+        doit.add_task({**my_builtin_task, "name": "stack_a", "targets": [shared]})
+        doit.add_task({**my_builtin_task, "name": "stack_b", "targets": [shared]})
+        doit.add_task({"name": "process_all", "actions": None, "task_dep": ["stack_a", "stack_b"]})
+
+        result = doit.run(["process_all"])
+
+        assert result == 3
+        assert isinstance(doit.last_error, InvalidTask)
+        message = str(doit.last_error)
+        assert shared in message
+        assert "stack_a" in message
+        assert "stack_b" in message
+        # The message is also written out, so a user without the captured object
+        # still sees it.
+        assert "common target" in capsys.readouterr().err
+
+    def test_a_run_clears_the_captured_error(self):
+        """``last_error`` describes *this* run, not a stale one."""
+        doit = StarbashDoit()
+        doit.add_task(my_builtin_task)
+        doit.last_error = RuntimeError("left over from an earlier run")
+
+        assert doit.run(["sample_task"]) == 0
+        assert doit.last_error is None
+
 
 class TestFileInfoRichLinks:
     """Tests for FileInfo.rich_links - the clickable output links in the run tree."""
