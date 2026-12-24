@@ -274,8 +274,11 @@ _typecheck:
 lint: format _lint _typecheck
 
 format:
-    # Remove trailing whitespace
-    sed -i 's/[[:space:]]*$//' src/**/*.py tests/**/*.py
+    # Trailing whitespace is handled by the two ruff steps below: ruff check --fix
+    # fixes W291/W293 and ruff format normalises the rest.  This recipe used to run a
+    # bare `sed -i` first, which was redundant (it matched one level deep - 125 files,
+    # where ruff covers 203), was a no-op on a clean tree, and left GNU sed's temp
+    # files behind in tests/ whenever the run was interrupted.
     poetry run ruff check --fix src/ tests/
     poetry run ruff format src/ tests/
 
