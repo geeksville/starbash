@@ -1,5 +1,39 @@
 # Active Context
 
+## Current work focus — Windows: the cache directory was re-indexed as light frames (**fixed 2026-12-24**)
+
+Issue [#26](https://github.com/geeksville/starbash/issues/26): processing a target
+again on Windows made the stack grow every run (slower, more disk, Sessions
+listing `mixed`/`LP_Starless`/`LP_StarMask_R` entries that do not exist).
+
+- **Root cause.** `Starbash.reindex_repo()` skipped only the `recipe` kind.  The
+  user's **preferences** repo *is* the config directory, and on Windows platformdirs
+  puts the cache **inside** it (`%LOCALAPPDATA%\geeksville\starbash\Cache`), so the
+  pre-run re-index globbed `Cache\processing\**\*.fit` (earlier runs' work copies)
+  and added them as lights.  Linux keeps `~/.config` and `~/.cache` apart, which is
+  why it looked Windows-only (setting `XDG_CACHE_HOME` inside the config dir
+  reproduces it).  Reproduced locally with a nested cache dir before fixing.
+- **Fix** (`src/starbash/app.py`).  New module constant
+  `_NON_IMAGE_SCAN_KINDS = {"recipe", "std-recipe", "preferences"}`; the guard is now
+  `repo_kind not in _NON_IMAGE_SCAN_KINDS` (`std-recipe` covers the local submodule
+  recipes, also `file://`).  Defence in depth: after globbing, frames under
+  `get_user_cache_dir()` are dropped -- only when the cache dir is inside the scanned
+  path, so a normal image repo pays nothing -- so "never index our own work copies"
+  holds even if `STARBASH_CACHE_DIR` points into an image folder.
+- **Tests** (`tests/unit/test_app.py::TestReindexRepo`): a parametrized
+  "skips repos that never hold images" (recipe/std-recipe/preferences), the exact
+  Windows layout (cache nested in the config dir) asserting the images table stays
+  empty, and an image repo containing the cache keeping only its real frames.  All
+  four fail on the old code.  Two existing tests relied on the bug (they expected the
+  preferences repo's scan to report progress) and now add a real image repo:
+  `TestReindexRepos::test_reindex_repos_reports_progress_on_the_event_bus` and
+  `tests/unit/test_cli.py::test_repo_reindex_reports_each_repo`.
+- **Verified.** `just lint` clean (basedpyright 0 errors); full suite **1669 passed,
+  1 skipped**.  Design record: `doc/plans/windows-cache-reindex.md`.
+- **Not done.** Existing users' bad rows are not cleaned automatically -- the issue's
+  workaround (`STARBASH_CACHE_DIR` outside the config dir, delete the stale `Cache`,
+  `sb repo reindex --clean`) still applies.
+
 ## Current work focus — observer site coordinates (`SITELAT`/`SITELONG`) leaked in generated FITS (**implemented 2026-12-14**)
 
 Shared/exported FITS files (`stacked_Ha.fits` in a `fat` `export.zip`, final

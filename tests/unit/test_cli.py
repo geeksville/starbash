@@ -112,7 +112,22 @@ def test_repo_reindex_reports_each_repo(setup_test_environment):
     The core only publishes ``reindex.*`` events, so `commands/repo.py` wraps the
     scan in the CLI's ``ReindexView``.  On this non-terminal sink the view skips the
     live bar and prints one plain line per repo -- the output a log scraper keeps.
+
+    Only the user's image repos are scanned: the internal preference and recipe
+    repos report nothing (issue #26), so the test adds one real image repo.
     """
+    from astropy.io import fits as astropy_fits
+
+    repo_dir = setup_test_environment["tmp_path"] / "images"
+    repo_dir.mkdir()
+    hdu = astropy_fits.PrimaryHDU()
+    hdu.header["DATE-OBS"] = "2023-10-15T20:30:00"
+    hdu.header["IMAGETYP"] = "Light"
+    hdu.header["FILTER"] = "Ha"
+    hdu.header["OBJECT"] = "M31"
+    astropy_fits.HDUList([hdu]).writeto(repo_dir / "light.fit", overwrite=True)
+    assert runner.invoke(app, ["repo", "add", str(repo_dir)]).exit_code == 0
+
     result = runner.invoke(app, ["repo", "reindex"])
 
     assert result.exit_code == 0

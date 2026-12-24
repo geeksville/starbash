@@ -44,7 +44,7 @@ from starbash.exception import NonSoftwareError, UserHandledError, raise_missing
 from starbash.fits import read_fits_header
 from starbash.linux import linux_init
 from starbash.os import symlink_or_copy
-from starbash.paths import get_user_config_dir, get_user_config_path
+from starbash.paths import get_user_cache_dir, get_user_config_dir, get_user_config_path
 from starbash.score import ScoredCandidate, score_candidates
 from starbash.selection import Selection, build_search_conditions
 from starbash.toml import toml_from_template
@@ -55,6 +55,19 @@ from starbash.windows import windows_init
 critical_keys = [Database.DATE_OBS_KEY, Database.IMAGETYP_KEY]
 
 force_local_recipes = False  # Set to True to always use local recipes for testing
+
+#: Repo kinds that must never be scanned for image frames.
+#:
+#: Recipe checkouts (``recipe``/``std-recipe``) hold only TOML and scripts.  The
+#: ``preferences`` repo is the user's *config* directory, and on Windows
+#: platformdirs puts the cache *inside* it
+#: (``%LOCALAPPDATA%\geeksville\starbash\Cache``), so scanning it indexed the
+#: processing work copies as light frames -- every run then stacked its own
+#: previous output (issue #26).
+#:
+#: ``master`` and ``processed`` are deliberately absent: they *are* scanned, just
+#: into the images table / not at all (see :meth:`Starbash.reindex_repo`).
+_NON_IMAGE_SCAN_KINDS = frozenset({"recipe", "std-recipe", "preferences"})
 
 
 def setup_logging(console: rich.console.Console) -> None:
@@ -889,6 +902,10 @@ class Starbash:
 
         Returns:
             What ``clean`` dropped from the index -- empty when not cleaning.
+
+        Repo kinds that never hold raw images are skipped entirely (see
+        :data:`_NON_IMAGE_SCAN_KINDS`), and so is Starbash's own cache directory
+        wherever it happens to sit.
         """
 
         # make sure this new repo is listed in the repos table
@@ -898,7 +915,7 @@ class Starbash:
         path = repo.get_path()
 
         repo_kind = repo.kind()
-        if path and repo.is_scheme("file") and repo_kind != "recipe":
+        if path and repo.is_scheme("file") and repo_kind not in _NON_IMAGE_SCAN_KINDS:
             logging.debug("Reindexing %s...", repo.url)
 
             if clean:
@@ -914,6 +931,16 @@ class Starbash:
 
             # Find all FITS files under this repo path
             all_files = list(path.rglob("*.fit")) + list(path.rglob("*.fits"))
+
+            # Never index Starbash's own working files: the cache directory holds
+            # the processing work copies, and it can sit inside a scanned repo.
+            # On Windows it lives inside the *preferences* repo's config dir
+            # (issue #26, already skipped above) and a user may also point
+            # STARBASH_CACHE_DIR at an image folder, so drop it here too.
+            cache_dir = get_user_cache_dir().resolve()
+            if cache_dir.is_relative_to(path.resolve()):
+                all_files = [f for f in all_files if not f.resolve().is_relative_to(cache_dir)]
+
             total_files = len(all_files)
             events.publish(
                 events.EVENT_REINDEX_PROGRESS,

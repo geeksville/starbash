@@ -826,18 +826,116 @@ class TestReindexRepo:
             # This should not raise an error or try to scan files
             app.reindex_repo(pkg_repo)
 
-    def test_reindex_repo_skips_recipe_repos(self, setup_test_environment, mock_analytics):
-        """Test that reindex_repo skips recipe repos."""
+    @pytest.mark.parametrize("kind", ["recipe", "std-recipe", "preferences"])
+    def test_reindex_repo_skips_repos_that_never_hold_images(
+        self, setup_test_environment, mock_analytics, kind
+    ):
+        """Repos that never hold raw frames are not scanned (issue #26).
+
+        ``preferences`` is the user's *config* directory, which on Windows
+        contains the cache directory -- so scanning it indexed Starbash's own
+        processing work copies as light frames.
+        """
+        from astropy.io import fits as astropy_fits
+
         with Starbash() as app:
-            # Create a recipe repo
-            recipe_repo = setup_test_environment["tmp_path"] / "recipe_repo"
-            recipe_repo.mkdir()
-            (recipe_repo / "starbash.toml").write_text("[repo]\nkind = 'recipe'\n")
+            repo_dir = setup_test_environment["tmp_path"] / f"{kind}_repo"
+            repo_dir.mkdir()
+            (repo_dir / "starbash.toml").write_text(f"[repo]\nkind = '{kind}'\n")
 
-            repo = app.repo_manager.add_repo(make_file_url(recipe_repo))
+            hdu = astropy_fits.PrimaryHDU()
+            hdu.header["DATE-OBS"] = "2023-10-15T20:30:00"
+            hdu.header["IMAGETYP"] = "Light"
+            hdu.header["FILTER"] = "Ha"
+            hdu.header["OBJECT"] = "M31"
+            astropy_fits.HDUList([hdu]).writeto(repo_dir / "light.fit", overwrite=True)
 
-            # Should skip it
+            repo = app.repo_manager.add_repo(make_file_url(repo_dir))
             app.reindex_repo(repo)
+
+            # A FITS file is present, but the repo kind means it is never scanned.
+            assert app.db.get_image(make_file_url(repo_dir), "light.fit") is None
+
+    def test_reindex_repos_does_not_index_a_cache_inside_the_config_dir(
+        self, setup_test_environment, mock_analytics
+    ):
+        """Issue #26: work copies in a config-nested cache are not lights.
+
+        On Windows platformdirs puts the cache *inside* the config directory
+        (``%LOCALAPPDATA%\\geeksville\\starbash\\Cache``), so the pre-run re-index
+        found ``Cache/processing/**/*.fit`` and added each run's own output as a
+        light frame -- runs got slower and stacked their own earlier copies.
+        """
+        from astropy.io import fits as astropy_fits
+
+        config_dir = setup_test_environment["config_dir"]
+        # The Windows layout: the cache is a subdirectory of the config dir.
+        cache_dir = config_dir / "Cache"
+        work = cache_dir / "processing" / "m31"
+        work.mkdir(parents=True)
+
+        hdu = astropy_fits.PrimaryHDU()
+        hdu.header["DATE-OBS"] = "2023-10-15T20:30:00"
+        hdu.header["IMAGETYP"] = "Light"
+        hdu.header["FILTER"] = "Ha"
+        hdu.header["OBJECT"] = "M31"
+        astropy_fits.HDUList([hdu]).writeto(work / "bkg_pp_light_00001.fit", overwrite=True)
+
+        paths.set_test_directories(
+            config_dir,
+            setup_test_environment["data_dir"],
+            cache_dir_override=cache_dir,
+            documents_dir_override=setup_test_environment["documents_dir"],
+            state_dir_override=setup_test_environment["state_dir"],
+        )
+
+        with Starbash() as app:
+            app.reindex_repos()
+
+            # The preferences repo is the config dir; its nested cache is not scanned.
+            assert app.db.get_column(Database.IMAGES_TABLE, "path") == []
+
+    def test_reindex_repo_excludes_a_cache_dir_inside_an_image_repo(
+        self, setup_test_environment, mock_analytics
+    ):
+        """A cache directory nested in an image repo is skipped, its frames kept.
+
+        Defence in depth for issue #26: even when the cache is not inside the
+        preferences repo (e.g. a user points ``STARBASH_CACHE_DIR`` at an image
+        folder), Starbash never indexes its own working files.
+        """
+        from astropy.io import fits as astropy_fits
+
+        tmp_path = setup_test_environment["tmp_path"]
+        repo_dir = tmp_path / "images"
+        work = repo_dir / "Cache" / "processing" / "m31"
+        work.mkdir(parents=True)
+
+        def _light(path: Path) -> None:
+            hdu = astropy_fits.PrimaryHDU()
+            hdu.header["DATE-OBS"] = "2023-10-15T20:30:00"
+            hdu.header["IMAGETYP"] = "Light"
+            hdu.header["FILTER"] = "Ha"
+            hdu.header["OBJECT"] = "M31"
+            astropy_fits.HDUList([hdu]).writeto(path, overwrite=True)
+
+        _light(repo_dir / "light_0001.fit")
+        _light(work / "bkg_pp_light_00001.fit")
+
+        paths.set_test_directories(
+            setup_test_environment["config_dir"],
+            setup_test_environment["data_dir"],
+            cache_dir_override=repo_dir / "Cache",
+            documents_dir_override=setup_test_environment["documents_dir"],
+            state_dir_override=setup_test_environment["state_dir"],
+        )
+
+        with Starbash() as app:
+            repo = app.repo_manager.add_repo(make_file_url(repo_dir))
+            app.reindex_repo(repo)
+
+            indexed = {Path(p).name for p in app.db.get_column(Database.IMAGES_TABLE, "path")}
+            assert indexed == {"light_0001.fit"}
 
     def test_reindex_repo_with_fits_files(self, setup_test_environment, mock_analytics):
         """Test reindexing a repo with FITS files."""
@@ -1106,19 +1204,40 @@ class TestReindexRepos:
         The core owns no display (see ``doc/plans/cli-live-display.md``): it
         publishes ``reindex.progress`` / ``reindex.finished`` per repo, and the
         CLI's :class:`~starbash.ui.cli.ReindexView` or the GUI's Repositories
-        page renders them.
+        page renders them.  Repos that never hold images are skipped and report
+        nothing (issue #26).
         """
+        from astropy.io import fits as astropy_fits
+
+        repo_dir = setup_test_environment["tmp_path"] / "images"
+        repo_dir.mkdir()
+        hdu = astropy_fits.PrimaryHDU()
+        hdu.header["DATE-OBS"] = "2023-10-15T20:30:00"
+        hdu.header["IMAGETYP"] = "Light"
+        hdu.header["FILTER"] = "Ha"
+        hdu.header["OBJECT"] = "M31"
+        astropy_fits.HDUList([hdu]).writeto(repo_dir / "light.fit", overwrite=True)
+        url = make_file_url(repo_dir)
+
         published: list[tuple[str, dict | None]] = []
         monkeypatch.setattr(
             events, "publish", lambda kind, data=None: published.append((kind, data))
         )
 
         with Starbash() as app:
+            app.repo_manager.add_repo(url)
             app.reindex_repos()
 
-        finished = [data for kind, data in published if kind == events.EVENT_REINDEX_FINISHED]
+        finished = [
+            data
+            for kind, data in published
+            if kind == events.EVENT_REINDEX_FINISHED and data is not None
+        ]
         assert finished, "every scanned repo must report that it finished"
-        assert {data["indexed"] for data in finished if data} == {0}  # empty test dirs
+        # Only the user's image repo is scanned: the internal repos (preferences,
+        # recipes) report nothing at all.
+        assert [data["repo"] for data in finished] == [url]
+        assert finished[0]["indexed"] == 1
         assert any(kind == events.EVENT_REINDEX_PROGRESS for kind, _ in published)
 
     def test_the_core_draws_no_progress_bar(self, setup_test_environment, mock_analytics, capsys):

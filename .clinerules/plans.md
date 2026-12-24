@@ -110,3 +110,9 @@ Implementation and design plans live in `doc/plans/*.md` and are tracked in git.
   degree, called from `doit._sanitize_output_headers()` on every FITS target (inside
   the producing task, so incremental builds are unaffected) and from
   `importing.copy_channels_to_target()`. **Implemented 2026-12-14.**
+- `doc/plans/windows-cache-reindex.md` — on Windows the cache directory lives
+  *inside* the config (preferences) repo, so the pre-run re-index indexed
+  `Cache/processing/**/*.fit` working copies as light frames and every run stacked
+  its own earlier output (issue #26). Fix: skip the `recipe`/`std-recipe`/
+  `preferences` repo kinds and never index a frame under the cache dir.
+  **Implemented 2026-12-24.**
