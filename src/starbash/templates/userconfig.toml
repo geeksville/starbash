@@ -33,6 +33,12 @@ kind = "preferences"
 # auto = true # default is true - scan your image folders before each 'sb process' run so new frames are found
 # change to false if you always run 'sb repo reindex' yourself and don't want that extra scan
 
+[process]
+# Starbash asks before starting a run that would process more than this many
+# sessions, because a big run can take hours.  A small run is quick, so it just
+# starts.  Set to 0 to never be asked.
+# confirm_above_sessions = 50
+
 # [user]
 # default author info
 # name = "Your Name"

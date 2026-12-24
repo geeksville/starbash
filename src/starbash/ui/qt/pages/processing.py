@@ -13,6 +13,8 @@ the cursor on it pops up an in-process preview (see
 
 from __future__ import annotations
 
+import logging
+
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
@@ -29,6 +31,7 @@ from PySide6.QtWidgets import (
 
 from starbash import events
 from starbash.plan import disk_warning, summarise_selection
+from starbash.preferences import confirm_above_sessions
 from starbash.run_state import LOG_TAIL_LINES, RunStatus
 from starbash.ui.qt.jobs import process_job
 from starbash.ui.qt.pages.base import Page
@@ -232,6 +235,11 @@ class ProcessingPage(Page):
         if warning is not None and not self._confirm_low_disk(warning.describe()):
             return
 
+        # A run big enough to take hours is worth an "are you sure?"; a small one
+        # is not worth interrupting for (issue #27).
+        if not self._confirm_large_run():
+            return
+
         self._busy = True
         self._tasks.clear()
         self._targets.clear()
@@ -267,6 +275,44 @@ class ProcessingPage(Page):
             QMessageBox.StandardButton.Yes,
         )
         return answer == QMessageBox.StandardButton.Yes
+
+    def _confirm_big_run(self, message: str) -> bool:
+        """Ask before a long run (issue #27).  The default is to continue."""
+        answer = QMessageBox.question(
+            self,
+            "Start a large run?",
+            message,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
+    def _confirm_large_run(self) -> bool:
+        """Ask before a run big enough to be worth interrupting for (issue #27).
+
+        ``process.confirm_above_sessions`` sets the threshold (default 50): a small
+        run is quick, so stopping it to ask is pure friction, while a big one can
+        take hours.  ``0`` disables the prompt entirely.
+
+        Returns:
+            ``True`` when the run should proceed - it is small enough, the prompt is
+            off, or the user said yes.
+        """
+        threshold = confirm_above_sessions(self.sb.user_repo)
+        if threshold <= 0:
+            return True
+        try:
+            summary = summarise_selection(self.sb)
+        except Exception as exc:  # noqa: BLE001 - a broken read must not block a run
+            logging.debug("Could not summarise the selection: %s", exc)
+            return True
+        if summary.sessions <= threshold:
+            return True
+        return self._confirm_big_run(
+            f"About to process {summary.sessions} sessions across "
+            f"{len(summary.targets)} target(s) — this can take a long time.\n\n"
+            "Start it anyway?"
+        )
 
     def _on_cancel(self) -> None:
         if self._worker is not None:

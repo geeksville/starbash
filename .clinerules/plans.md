@@ -121,8 +121,9 @@ Implementation and design plans live in `doc/plans/*.md` and are tracked in git.
   pre-run disk-space check), plus the cross-cutting work any of them needs: a core
   **planning API** (`summarise_selection()` / `plan_target()`), a real
   "processed vs planned" test, the Sessions page joining the one `Selection` model,
-  and a display-free `EVENT_DISK_WARNING`. **Phases A–D implemented 2026-12-24**
+  and a display-free `EVENT_DISK_WARNING`. **Phases A–E implemented 2026-12-24**
   (run caption, disk warning, `src/starbash/plan.py`, `Processing.plan_target`,
   `ProcessedTarget.has_run`, indexed-target listing + on-demand planning on the
-  Targets screen); **Phase E (the Sessions write-back) not started.**
+  Targets screen, and the Sessions page's *Use as selection* / *Process only this
+  session* write-back).
 

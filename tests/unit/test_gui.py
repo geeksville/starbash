@@ -1697,6 +1697,124 @@ def test_processing_page_reports_the_pre_run_index_pass(qtbot, app_context, bus)
     assert page._progress.maximum() == 0
 
 
+def _write_frame(
+    repo_dir, name: str, *, obj: str, filter_name: str, when: str, imagetyp: str = "Light"
+) -> None:
+    """One tiny FITS frame, for tests that need more than one session."""
+    from astropy.io import fits as astropy_fits
+
+    hdu = astropy_fits.PrimaryHDU(data=[[1, 2], [3, 4]])
+    hdu.header["DATE-OBS"] = when
+    hdu.header["IMAGETYP"] = imagetyp
+    hdu.header["FILTER"] = filter_name
+    hdu.header["OBJECT"] = obj
+    hdu.header["TELESCOP"] = "Rig One"
+    astropy_fits.HDUList([hdu]).writeto(repo_dir / name, overwrite=True)
+
+
+def _session_repo(setup_test_environment):
+    """A repo holding two M42 nights plus an NGC7000 night (three sessions)."""
+    repo_dir = setup_test_environment["tmp_path"] / "images"
+    repo_dir.mkdir()
+    _write_frame(repo_dir, "a1.fit", obj="M42", filter_name="Ha", when="2025-01-01T20:00:00")
+    _write_frame(repo_dir, "a2.fit", obj="M42", filter_name="Ha", when="2025-01-01T20:10:00")
+    _write_frame(repo_dir, "b1.fit", obj="M42", filter_name="OIII", when="2025-01-02T20:00:00")
+    _write_frame(repo_dir, "c1.fit", obj="NGC7000", filter_name="Ha", when="2025-01-01T21:00:00")
+    return repo_dir
+
+
+def test_select_session_narrows_the_selection_to_one_night(app_context, setup_test_environment):
+    """Issue #27: "process this session" is a selection write, not a new scope.
+
+    The plan's decision: there is exactly one selection model, so a single-session
+    run is expressed by *narrowing* it (target + night + filter + type + rig) - the
+    same thing `sb select` would do by hand.
+    """
+    from starbash.plan import summarise_selection
+    from starbash.ui.qt.services import select_session
+
+    app_context.add_local_repo(str(_session_repo(setup_test_environment)))
+    assert "ngc7000" in summarise_selection(app_context).describe()
+
+    nights = {row["start"]: row for row in app_context.search_session()}
+    select_session(app_context, nights["2025-01-01T20:00:00"])
+
+    narrowed = app_context.search_session()
+    assert len(narrowed) == 1
+    assert narrowed[0]["object"] == "m42"
+    assert narrowed[0]["num_images"] == 2
+    assert summarise_selection(app_context).describe() == (
+        "Will process: m42 (1 session, 2 frames)"
+    )
+
+
+def test_sessions_page_writes_the_selection_for_a_session(
+    qtbot, app_context, setup_test_environment
+):
+    """Issue #27: the Sessions page joins the one selection model.
+
+    A row highlight used to change nothing, so "Run auto pipeline" could process
+    every session while the user believed they had picked one.
+    """
+    from starbash.ui.qt.pages.sessions import SessionsPage
+
+    app_context.add_local_repo(str(_session_repo(setup_test_environment)))
+
+    page = SessionsPage(app_context, None)
+    qtbot.addWidget(page)
+    page.refresh()
+
+    # Nothing highlighted: the session-scoped actions are off.
+    assert page._use_as_selection.isEnabled() is False
+    assert page._process_session.isEnabled() is False
+
+    row = next(
+        index
+        for index, item in enumerate(page._session_model.rows())
+        if item.get("object") == "m42" and item.get("filter") == "Ha"
+    )
+    page._session_table.selectRow(row)
+    assert page._use_as_selection.isEnabled() is True
+
+    page._on_use_as_selection()
+
+    assert app_context.selection.targets == ["m42"]
+    assert app_context.selection.filters == ["Ha"]
+    assert app_context.selection.image_types == ["Light"]
+    assert app_context.selection.telescopes == ["Rig One"]
+    assert len(app_context.search_session()) == 1
+
+
+def test_sessions_page_process_only_this_session_asks_first(
+    qtbot, app_context, setup_test_environment, monkeypatch
+):
+    """The single-session run is confirmed, and only then narrows + requests it."""
+    from starbash.ui.qt.pages.sessions import SessionsPage
+
+    app_context.add_local_repo(str(_session_repo(setup_test_environment)))
+
+    page = SessionsPage(app_context, None)
+    qtbot.addWidget(page)
+    page.refresh()
+    page._session_table.selectRow(0)
+
+    requested: list[bool] = []
+    page.processRequested.connect(lambda: requested.append(True))
+
+    # Declining changes nothing at all.
+    monkeypatch.setattr(page, "_confirm_single_session", lambda message: False)
+    page._on_process_session()
+    assert requested == []
+    assert app_context.selection.targets == []
+
+    # Accepting narrows the selection and asks the window for a run.
+    monkeypatch.setattr(page, "_confirm_single_session", lambda message: True)
+    page._on_process_session()
+    assert requested == [True]
+    assert app_context.selection.targets != []
+    assert len(app_context.search_session()) == 1
+
+
 def _write_light_frame(repo_dir) -> None:
     """One tiny light frame, so a repo has something to index."""
     from astropy.io import fits as astropy_fits
@@ -1784,3 +1902,65 @@ def test_processing_page_confirms_a_low_disk_run(
     monkeypatch.setattr(page, "_confirm_low_disk", lambda message: True)
     page.start_run()
     assert started  # ... and a yes still runs it (a warning, not a gate)
+
+
+def test_processing_page_confirms_only_big_runs(qtbot, app_context, bus, monkeypatch):
+    """Issue #27: the large-run confirm fires only above the threshold.
+
+    The threshold is ``process.confirm_above_sessions`` (default 50): a small run is
+    quick, so stopping it to ask is friction.
+    """
+    import starbash.ui.qt.pages.processing as processing_page
+    from starbash.plan import SelectionSummary, TargetSummary
+    from starbash.ui.qt.pages.processing import ProcessingPage
+
+    page = ProcessingPage(app_context, bus)
+    qtbot.addWidget(page)
+
+    asked: list[str] = []
+    monkeypatch.setattr(page, "_confirm_big_run", lambda message: asked.append(message) or True)
+
+    def _summary(sessions: int) -> SelectionSummary:
+        return SelectionSummary(
+            targets=[TargetSummary(name="m42", sessions=sessions, frames=sessions)]
+        )
+
+    # At the threshold: no prompt at all.
+    monkeypatch.setattr(processing_page, "summarise_selection", lambda sb: _summary(50))
+    assert page._confirm_large_run() is True
+    assert asked == []
+
+    # Above it: one prompt, which says how big the run is.
+    monkeypatch.setattr(processing_page, "summarise_selection", lambda sb: _summary(51))
+    assert page._confirm_large_run() is True
+    assert len(asked) == 1
+    assert "51 sessions" in asked[0]
+
+    # Declining is honoured.
+    monkeypatch.setattr(page, "_confirm_big_run", lambda message: False)
+    assert page._confirm_large_run() is False
+
+    # A threshold of 0 turns the prompt off entirely.
+    monkeypatch.setattr(page, "_confirm_big_run", lambda message: asked.append(message) or True)
+    monkeypatch.setattr(processing_page, "confirm_above_sessions", lambda repo: 0)
+    assert page._confirm_large_run() is True
+    assert len(asked) == 1
+
+
+def test_processing_page_start_run_respects_the_large_run_prompt(
+    qtbot, app_context, bus, monkeypatch
+):
+    """Declining the large-run prompt must not start anything (issue #27)."""
+    from starbash.ui.qt.pages.processing import ProcessingPage
+
+    page = ProcessingPage(app_context, bus)
+    qtbot.addWidget(page)
+
+    started: list[object] = []
+    monkeypatch.setattr(page, "start_job", lambda job, **kwargs: started.append(job))
+    monkeypatch.setattr(page, "_confirm_large_run", lambda: False)
+
+    page.start_run()
+
+    assert started == []
+    assert page.run_button.isEnabled() is True  # nothing started, so nothing changed

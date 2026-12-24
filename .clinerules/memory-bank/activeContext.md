@@ -1,11 +1,11 @@
 # Active Context
 
-## Current work focus — issue #27 GUI feedback: run caption, disk warning, and options before the first run (**Phases A–D implemented 2026-12-24**)
+## Current work focus — issue #27 GUI feedback: run caption, disk warning, and options before the first run (**Phases A–E implemented 2026-12-24**)
 
 Issue [#27](https://github.com/geeksville/starbash/issues/27) asked for three GUI
 things: set options before a target's first run, show what is about to run, and warn
 about disk space. Plan (with my assessment + the user's decisions):
-`doc/plans/ui-fixes-plan.md`. **Phases A–D are built; Phase E is not started.**
+`doc/plans/ui-fixes-plan.md`. **All five phases are built.**
 
 - **New core module `src/starbash/plan.py`** (display-free — the `cli-live-display.md`
   rule): `summarise_selection(sb) -> SelectionSummary` (per-target session/frame
@@ -41,10 +41,28 @@ about disk space. Plan (with my assessment + the user's decisions):
   empty, disk confirm), a new Targets-page test (an indexed target is listed, marked,
   and planned on selection), and `test_targets_page.py`'s `_make_target` fixture now
   writes `about.toml` with `generated_at` (a real processed target always has one).
-- **Not done**: Phase E (the Sessions page write-back — *Use as selection* /
-  *Process only this session*, with the multi-session caveat), the
-  `disk.space_multiplier` / confirm-threshold preferences, and the `gui.md` §5
-  glossary.
+- **Phase E — the Sessions write-back**: `services.select_session(sb, session)`
+  narrows the *one* `Selection` (target + night + filter + image type + rig), so
+  "process this session" needed no second scoping concept.  The Sessions page gains
+  **Use as selection** (re-reads just the filter panel, so the write is visible
+  without dropping the row highlight) and **Process only this session…** — which
+  confirms first, saying outright that this is a *single-night* stack, then narrows
+  and emits `processRequested`.  `MainWindow` connects that generically (like
+  `contextChanged`) and routes it to `ProcessingPage.start_run()` — the same path
+  the wizard's *Process all my targets* uses.
+- **Large-run confirm** (user decision): the Processing page asks before starting a
+  run **only above 50 sessions** — `process.confirm_above_sessions` /
+  `preferences.DEFAULT_CONFIRM_ABOVE_SESSIONS`, `0` = never ask, exposed as a
+  spinbox on the Settings page.  A small run is quick, so asking is friction.
+- **Not done**: the `disk.space_multiplier` preference and the `gui.md` §5 glossary.
+- **Lint harness fix (same day)**: `just format` no longer runs a bare
+  `sed -i 's/[[:space:]]*$//' src/**/*.py tests/**/*.py`.  It was redundant
+  (`ruff check --fix` fixes W291/W293 and `ruff format` normalises the rest — proven
+  by injecting trailing whitespace into `tests/gui_integration/qtmovie.py` and
+  watching `just lint` strip it), it globbed only one level deep (125 files vs
+  ruff's 203), it was a no-op on a clean tree, and GNU sed's `-i` left `sedXXXXXX`
+  temp files behind in `tests/gui_integration/` whenever the run was interrupted —
+  three times during this work.
 
 ## Current work focus — Windows: the cache directory was re-indexed as light frames (**fixed 2026-12-24**)
 

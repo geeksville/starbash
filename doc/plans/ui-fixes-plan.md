@@ -1,17 +1,16 @@
 # Plan: GUI feedback fixes (issue #27) — options before the first run, a run preview, a disk check
 
-> **Status:** **Phases A–D implemented 2026-12-24**; Phase E (the Sessions
-> write-back) still proposed. This file records my assessment of the three
-> suggestions in
+> **Status:** **Implemented 2026-12-24** (Phases A–E). This file records my
+> assessment of the three suggestions in
 > [geeksville/starbash#27](https://github.com/geeksville/starbash/issues/27)
 > (reported by `threeeyedtoad`, found by M.J. Johnson) plus the general work any of
 > them implies, and §10 is the implementation record. The screen *designs* live in
 > `doc/plans/gui.md` §5.5 and `targets-selection-sync.md`.
 >
-> **Implementation status (2026-12-24):** Phases A–D are built and tested — the
-> run caption, the pre-run disk warning, the core planning API, and listing +
-> planning unprocessed targets on the Targets screen. **Phase E (the Sessions
-> write-back / *Process only this session*) is not started.** See §10.
+> **Implementation status (2026-12-24):** Phases A–E are built and tested — the
+> run caption, the pre-run disk warning, the core planning API, listing + planning
+> unprocessed targets on the Targets screen, and the Sessions page writing the
+> selection back (*Use as selection* / *Process only this session*). See §10.
 
 ## 0. The three proposals, and my read on them
 
@@ -329,7 +328,7 @@ A, B and E can each land independently. C gates D, and improves B's accuracy.
 
 ## 10. Implementation status (2026-12-24)
 
-**Built (Phases A–D).** `just lint` clean, full unit suite green.
+**Built (Phases A–E).** `just lint` clean, full unit suite green.
 
 - **New core module `src/starbash/plan.py`** — display-free answers to "what would a
   run do?":
@@ -357,17 +356,32 @@ A, B and E can each land independently. C gates D, and improves B's accuracy.
   that looks too big, and both CLI handlers print the line.
 - **Tests**: `tests/unit/test_plan.py` (summaries, estimates, disk checks, the
   warning event, `plan_target`, the planned-vs-processed marker) and new
-  Processing/Targets page tests.
+  Processing/Targets/Sessions page tests.
+
+**Phase E — the Sessions write-back.** `services.select_session(sb, session)` writes
+the one `Selection` the CLI writes (target + night + filter + image type + rig), so
+"process this session" needed no second scoping concept.  The Sessions page gains
+**Use as selection** (narrows the selection, re-reads just the filter panel so the
+write is visible without dropping the row highlight) and **Process only this
+session…**, which confirms first — the prompt says outright that this is a
+*single-night* stack, not the usual multi-session one — then narrows and emits a new
+`processRequested` signal.  `MainWindow` connects that generically (like
+`contextChanged`) and routes it to `ProcessingPage.start_run()`, the same path the
+wizard's *Process all my targets* uses — deliberately not a second way to launch a
+run.
+
+**Large-run confirm (§4.4).** Built to the user's decision: the Processing page asks
+before starting a run **only above 50 sessions** (`process.confirm_above_sessions`,
+`preferences.DEFAULT_CONFIRM_ABOVE_SESSIONS`).  A small run is quick, so interrupting
+it to ask is friction; a big one can take hours.  `0` turns the prompt off, and the
+Settings page exposes the threshold (a spinbox reading *Never ask* at 0).
 
 **Deviations from the plan above.** `plan_target()` ended up in `processing.py`, not
 `plan.py` (the import-cycle note above). `estimate_run_bytes` has no
 `disk.space_multiplier` preference yet (the constant is documented and central).
 `load_targets` gained the `processed`/`label` keys rather than a second table column.
 
-**Still open (Phase E).** The Sessions page write-back — *Use as selection* /
-*Process only this session* — with the multi-session caveat in the copy. Nothing in
-the plan above is contradicted by what was built; E is simply not started.
+**Not done from §6.** The `disk.space_multiplier` preference (the constant is
+documented and central), and the `gui.md` §5 glossary.
 
-**Not done from §6.** The preferences for the multiplier/confirm threshold, and the
-`gui.md` §5 glossary.
 

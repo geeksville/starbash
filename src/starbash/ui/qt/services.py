@@ -57,6 +57,7 @@ __all__ = [
     "load_stage_options",
     "save_stage_options",
     "save_master_selections",
+    "select_session",
     "selected_targets",
     "load_selection",
     "dashboard_stats",
@@ -263,6 +264,38 @@ def save_master_selections(target_path: str, edits: list[MasterSelectionEdit]) -
     with ``selected_by = "user"`` so a later processing run honours it.
     """
     ProcessedTarget.open(target_path).save_master_selections(edits)
+
+
+def select_session(sb: Starbash, session: dict[str, Any]) -> None:
+    """Narrow the session selection to exactly ``session`` (issue #27).
+
+    Writes the same :class:`~starbash.selection.Selection` the CLI's ``sb select``
+    writes — the target, that night, the filter, the image type and the rig — so
+    "process this session" needs **no second scoping concept**: a run follows the
+    selection like any other, and the Sessions, Targets and Processing pages all
+    agree afterwards.
+
+    The values come from the session row itself.  ``object`` is already normalised
+    the way the selection compares it, and the other columns are compared
+    case-insensitively, so they can be passed through unchanged.
+    """
+    selection = sb.selection
+
+    target = str(session.get("object") or "")
+    selection.set_targets([target] if target else [])
+
+    start = str(session.get("start") or "")
+    end = str(session.get("end") or "")
+    selection.set_date_range(start or None, end or None)
+
+    filter_name = str(session.get("filter") or "")
+    selection.set_filters([filter_name] if filter_name else [])
+
+    image_type = str(session.get("imagetyp") or "")
+    selection.set_image_types([image_type] if image_type else [])
+
+    telescope = str(session.get("telescop") or "")
+    selection.set_telescopes([telescope] if telescope else [])
 
 
 def load_selection(sb: Starbash) -> dict[str, Any]:

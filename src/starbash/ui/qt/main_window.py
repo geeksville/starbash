@@ -84,6 +84,11 @@ class MainWindow(QMainWindow):
             context_changed = getattr(page, "contextChanged", None)
             if context_changed is not None:
                 context_changed.connect(self.reload_context)
+            # A page that narrowed the selection can ask for a run (issue #27):
+            # the page owns the selection write, the window owns the navigation.
+            process_requested = getattr(page, "processRequested", None)
+            if process_requested is not None:
+                process_requested.connect(self._on_process_requested)
             self._stack.addWidget(page)
             self._nav.addItem(QListWidgetItem(page.nav_title))
 
@@ -276,6 +281,17 @@ class MainWindow(QMainWindow):
     def _on_reindex_requested(self) -> None:
         """Jump to the Repositories page, where re-indexing lives."""
         self.show_page_of_type(RepositoriesPage)
+
+    def _on_process_requested(self) -> None:
+        """A page narrowed the selection and asked for a run (issue #27).
+
+        The *page* writes the selection; this only switches to Processing and
+        starts - the same route the wizard's "Process all my targets" takes, and
+        deliberately not a second way to launch a run.
+        """
+        page = self.show_page_of_type(ProcessingPage)
+        if page is not None:
+            page.start_run()
 
     def closeEvent(self, event: object) -> None:  # noqa: N802 - Qt API
         """Ask about unsaved work, then release the bridge and app context."""
