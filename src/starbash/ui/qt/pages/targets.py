@@ -65,6 +65,7 @@ from PySide6.QtWidgets import (
 )
 
 from starbash.aliases import normalize_target_name
+from starbash.plan import TargetPlan
 from starbash.ui.qt.models import TARGET_COLUMNS, DictTableModel
 from starbash.ui.qt.pages.base import Page
 from starbash.ui.qt.services import (
@@ -115,6 +116,22 @@ def _load_session_options_job(_report: Any, _token: Any, *, path: str) -> list[S
     return load_session_options(path)
 
 
+def _plan_target_job(_report: Any, _token: Any, *, target: str) -> TargetPlan:
+    """Worker adapter: plan a target with its **own** ``Starbash``.
+
+    Planning reads the index and writes the target's config, so it must not touch
+    the GUI thread's connection (see the threading rule in ``AGENTS.md``).
+    """
+    from starbash.app import Starbash
+    from starbash.processing import plan_target
+
+    plan: TargetPlan | None = None
+    with Starbash("gui.plan") as sb:
+        plan = plan_target(sb, target)
+    assert plan is not None  # the context manager always runs its body
+    return plan
+
+
 class UnsavedChoice(StrEnum):
     """What the user decided when asked about unsaved option edits."""
 
@@ -147,6 +164,8 @@ class TargetsPage(Page):
         self._sessions_group: QTreeWidgetItem | None = None
         #: Path whose ``sessions.toml`` is being parsed off-thread (None when idle).
         self._pending_sessions_path: str | None = None
+        #: Target being planned off-thread for the first time (None when idle).
+        self._pending_plan_target: str | None = None
         #: Target whose options are loaded, and its on-disk directory.
         self._loaded_target: str | None = None
         self._loaded_path: str | None = None
@@ -980,7 +999,7 @@ class TargetsPage(Page):
     def _hint_text(self, names: list[str]) -> str:
         """One line explaining why no target's options are on screen."""
         if not self._model.rows():
-            return "No processed targets found — run Processing to create some."
+            return "No targets found — index your image folders on the Repositories page."
         if len(names) == 1:
             return (
                 f"{names[0]} has no processed output yet — run it from Processing, "
@@ -1000,6 +1019,7 @@ class TargetsPage(Page):
             self._sessions_original = []
             self._sessions_current = []
             self._pending_sessions_path = None
+            self._pending_plan_target = None
             self._busy.stop()
             self._rebuild_tree()
             self._mark_dirty()
@@ -1008,6 +1028,12 @@ class TargetsPage(Page):
 
         target = str(row.get("target", ""))
         path = str(row.get("path", ""))
+        if not row.get("processed", True):
+            # Issue #27: nothing has run yet, so plan it first.  Planning writes
+            # the target's .starbash config (which is where its options live) and
+            # then the explorer reads them back like any other target.
+            self._request_plan(target)
+            return
         try:
             stages = load_stage_options(self.sb, path)
         except Exception as exc:  # noqa: BLE001 - report, never crash the page
@@ -1027,6 +1053,53 @@ class TargetsPage(Page):
         self._path.setText(self._path_link(path))
         self.status.emit(f"{len(stages)} stage(s) for {target}.")
         self._request_sessions(path)
+
+    def _request_plan(self, target: str) -> None:
+        """Plan a not-yet-processed target off the GUI thread (issue #27).
+
+        Planning resolves the recipes and writes the target's ``.starbash`` config,
+        which is exactly what the explorer edits - so this is how options get set
+        *before* the first run.
+        """
+        self._loaded_target = target
+        self._loaded_path = None
+        self._original = []
+        self._current = []
+        self._sessions_original = []
+        self._sessions_current = []
+        self._pending_plan_target = target
+        self._rebuild_tree()
+        self._mark_dirty()
+        self._path.setText("")
+        self._busy.start()
+        run_async(
+            partial(_plan_target_job, target=target),
+            on_finished=guard_callback(self, partial(self._on_planned, target)),
+            on_failed=guard_callback(self, partial(self._on_plan_failed, target)),
+        )
+
+    def _on_planned(self, target: str, plan: TargetPlan) -> None:
+        """Load a freshly planned target's options (dropping a stale plan)."""
+        if target != self._pending_plan_target:
+            return
+        self._pending_plan_target = None
+        self._busy.stop()
+        if not plan.path:
+            self.status.emit(f"Could not work out where {target} would be written.")
+            return
+        self.status.emit(
+            f"{target} has not been processed yet — {len(plan.stages)} stage(s) would run."
+        )
+        # Its config exists now, so read it back exactly like a processed target.
+        self._load_target({"target": target, "path": plan.path, "processed": True})
+
+    def _on_plan_failed(self, target: str, message: str) -> None:
+        """A failed plan must not break the page; report it and stop the arc."""
+        if target != self._pending_plan_target:
+            return
+        self._pending_plan_target = None
+        self._busy.stop()
+        self.status.emit(f"Could not plan {target}: {message}")
 
     def _request_sessions(self, path: str) -> None:
         """Parse a target's per-session master choices off the GUI thread."""

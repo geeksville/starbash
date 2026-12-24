@@ -80,11 +80,19 @@ def master_repo(app_context, tmp_path) -> Path:
 
 
 def _make_target(repo_dir: Path, name: str = "sh2126") -> Path:
-    """Scaffold one processed target directory and return it."""
+    """Scaffold one processed target directory and return it.
+
+    ``about.toml`` carries ``generated_at``, which is what marks a target as
+    actually *processed* rather than merely planned (issue #27) - a real run
+    always writes it.
+    """
     target_dir = repo_dir / name
     config = target_dir / TARGET_CONFIG_NAME
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text(TARGET_CONFIG, encoding="utf-8")
+    (config.parent / "about.toml").write_text(
+        '[about]\ngenerated_at = "2025-01-01T00:00:00Z"\n', encoding="utf-8"
+    )
     return target_dir
 
 
@@ -1237,3 +1245,41 @@ def test_target_column_fills_the_picker_up_to_the_scrollbar(qtbot, app_context, 
         lambda: page._table.columnWidth(0) >= page._table.viewport().width() - 2, timeout=2000
     )
     assert page._table.columnWidth(0) > TARGET_COLUMNS[0].width
+
+
+def test_an_indexed_target_with_no_output_is_listed_and_planned(
+    qtbot, app_context, processed_repo, setup_test_environment
+):
+    """Issue #27: options can be set before a target's first run.
+
+    A target the index knows about but which has never been processed is listed
+    (marked as such) and, when selected, the page *plans* it - writing the
+    ``.starbash`` config - so its stages become editable straight away, instead of
+    the user having to stack the whole pipeline once just to change a setting.
+    """
+    from astropy.io import fits as astropy_fits
+
+    from starbash.ui.qt.pages.targets import TargetsPage
+
+    images = setup_test_environment["tmp_path"] / "images"
+    images.mkdir()
+    hdu = astropy_fits.PrimaryHDU(data=[[1, 2], [3, 4]])
+    hdu.header["DATE-OBS"] = "2025-01-01T20:00:00"
+    hdu.header["IMAGETYP"] = "Light"
+    hdu.header["OBJECT"] = "M42"
+    astropy_fits.HDUList([hdu]).writeto(images / "light0.fit", overwrite=True)
+    app_context.add_local_repo(str(images))
+
+    page = TargetsPage(app_context, None)
+    qtbot.addWidget(page)
+    page.refresh()
+
+    rows = {row["target"]: row for row in page._model.rows()}
+    assert rows["m42"]["processed"] is False
+    assert rows["m42"]["label"] == "m42 (not yet processed)"
+
+    # Selecting it plans the target, then its options load like any other's.
+    page._select_targets(["m42"])
+    qtbot.waitUntil(lambda: page._pending_plan_target is None, timeout=15000)
+    qtbot.waitUntil(lambda: page._stage("crop") is not None, timeout=15000)
+    _settle_sessions(page, qtbot)

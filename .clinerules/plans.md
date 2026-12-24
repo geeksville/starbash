@@ -116,3 +116,13 @@ Implementation and design plans live in `doc/plans/*.md` and are tracked in git.
   its own earlier output (issue #26). Fix: skip the `recipe`/`std-recipe`/
   `preferences` repo kinds and never index a frame under the cache dir.
   **Implemented 2026-12-24.**
+- `doc/plans/ui-fixes-plan.md` — my assessment of the three GUI suggestions in
+  issue #27 (options before a target's first run; show what is about to run; a
+  pre-run disk-space check), plus the cross-cutting work any of them needs: a core
+  **planning API** (`summarise_selection()` / `plan_target()`), a real
+  "processed vs planned" test, the Sessions page joining the one `Selection` model,
+  and a display-free `EVENT_DISK_WARNING`. **Phases A–D implemented 2026-12-24**
+  (run caption, disk warning, `src/starbash/plan.py`, `Processing.plan_target`,
+  `ProcessedTarget.has_run`, indexed-target listing + on-demand planning on the
+  Targets screen); **Phase E (the Sessions write-back) not started.**
+

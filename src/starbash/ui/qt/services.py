@@ -23,6 +23,7 @@ from typing import Any
 
 from starbash.app import Starbash
 from starbash.database import Database, get_column_name
+from starbash.plan import summarise_selection
 from starbash.processed_target import (
     MasterCandidate,
     MasterSelectionEdit,
@@ -169,26 +170,46 @@ def master_url(sb: Starbash, path: str | None) -> str | None:
     return make_file_url(resolved) if resolved.is_file() else None
 
 
-def load_targets(sb: Starbash) -> list[dict[str, Any]]:
-    """Enumerate processed targets by scanning the processed output repository."""
-    rows: list[dict[str, Any]] = []
-    repo = sb.repo_manager.get_repo_by_kind("processed")
-    if repo is None:
-        return rows
-    path = repo.get_path()
-    if path is None or not path.exists():
-        return rows
+def _target_row(name: str, path: str, *, processed: bool) -> dict[str, Any]:
+    """One row of the Targets picker.
 
-    for target in ProcessedTarget.discover(path):
-        rows.append(
-            {
-                "target": target.name.name,
-                "path": str(target.name),
-                # Lets the target table's Output cell be a clickable link.
-                "path_url": make_file_url(target.name),
-            }
-        )
-    return rows
+    ``label`` is what the table shows; ``target`` stays the bare name the page
+    matches against the selection (see ``doc/plans/targets-selection-sync.md``).
+    """
+    return {
+        "target": name,
+        "label": name if processed else f"{name} (not yet processed)",
+        "path": path,
+        "path_url": make_file_url(path) if path else "",
+        "processed": processed,
+    }
+
+
+def load_targets(sb: Starbash) -> list[dict[str, Any]]:
+    """Enumerate the targets the Targets screen can offer.
+
+    Two sources, merged (issue #27):
+
+    * the processed repo's directories - targets that already have output, and
+    * every target the index knows about that the processed repo has not seen.
+
+    A target that has only been *planned* (its ``.starbash`` config exists because
+    something asked what it would run) still counts as unprocessed: nothing has
+    actually been produced, so its row says so.
+    """
+    rows: dict[str, dict[str, Any]] = {}
+
+    repo = sb.repo_manager.get_repo_by_kind("processed")
+    path = repo.get_path() if repo is not None else None
+    if path is not None and path.exists():
+        for target in ProcessedTarget.discover(path):
+            name = target.name.name
+            rows[name] = _target_row(name, str(target.name), processed=target.has_run)
+
+    for summary in summarise_selection(sb).targets:
+        rows.setdefault(summary.name, _target_row(summary.name, "", processed=False))
+
+    return list(rows.values())
 
 
 def selected_targets(sb: Starbash) -> list[str]:

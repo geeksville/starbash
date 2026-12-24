@@ -948,7 +948,11 @@ class ProcessedTarget:
             return
         self._collect_sessions_info()
         self._update_from_context()
-        self._generate_report()
+        if not getattr(self.p, "planning", False):
+            # A planning pass builds the graph and writes the config, but nothing
+            # ran - so it must not stamp ``about.generated_at`` (which is what
+            # marks a target as processed; see ``ProcessedTarget.has_run``).
+            self._generate_report()
         self.parameter_store.write_stage_overrides(self.repo)
         # Drop the template's placeholder empty [[stages]] entry before writing.
         from starbash.stage_utils import prune_empty_stages
@@ -1052,6 +1056,21 @@ class ProcessedTarget:
     def output_dir(self) -> Path:
         """The target's output directory (same as ``self.name``)."""
         return self.name
+
+    @property
+    def has_run(self) -> bool:
+        """True when this target has produced output, not merely been *planned*.
+
+        A planned-but-never-run target has its ``.starbash`` config (the planner
+        writes it, and it is where the Targets screen keeps its options) but no
+        ``about.generated_at`` - which only a real run sets.  The Targets list
+        needs the difference so a target it merely planned is not advertised as
+        processed (issue #27).
+        """
+        section = self.about.get("about")
+        if not isinstance(section, dict):
+            return False
+        return bool(section.get("generated_at"))
 
     @property
     def about(self) -> TOMLDocument:

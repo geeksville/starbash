@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QMessageBox,
     QProgressBar,
     QPushButton,
     QTreeWidget,
@@ -27,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from starbash import events
+from starbash.plan import disk_warning, summarise_selection
 from starbash.run_state import LOG_TAIL_LINES, RunStatus
 from starbash.ui.qt.jobs import process_job
 from starbash.ui.qt.pages.base import Page
@@ -106,6 +108,9 @@ class ProcessingPage(Page):
 
     def _build(self) -> None:
         self._worker = None
+        #: True while a run is in flight, so ``refresh`` never re-enables the
+        #: run button underneath it.
+        self._busy = False
         self._targets: dict[str, QTreeWidgetItem] = {}
         #: Labels known to be master (calibration) runs, i.e. rows under ``Masters``.
         self._masters: set[str] = set()
@@ -133,11 +138,18 @@ class ProcessingPage(Page):
 
         # Masters-only processing is deliberately CLI-only (`sb process masters`)
         # - there is no button for it here.
+        # What the current selection resolves to (issue #27): a run follows
+        # `sb select`, which a highlight on another page does not change, so the
+        # page says out loud what it is about to do.
+        self._summary = QLabel("")
+        self._summary.setObjectName("PageSubtitle")
+        self._summary.setWordWrap(True)
+
         bar = QHBoxLayout()
         bar.addWidget(self._run)
         bar.addWidget(self._spinner)
         bar.addWidget(self._cancel)
-        bar.addStretch(1)
+        bar.addWidget(self._summary, 1)
         layout.addLayout(bar)
 
         self._progress = QProgressBar()
@@ -184,6 +196,29 @@ class ProcessingPage(Page):
         it is ``#PageSubtitle``, so its ``objectName`` is spoken for."""
         return self._caption
 
+    @property
+    def summary_label(self) -> QLabel:
+        """The *what will run* line beside the run button (issue #27) — same
+        ``#PageSubtitle`` workaround as :attr:`caption_label`."""
+        return self._summary
+
+    def refresh(self) -> None:
+        """Show what the current selection would process, and gate the run button.
+
+        The run follows the *selection* (``sb select``), which a row highlight on
+        another page does not change, so the page says out loud what it is about
+        to do — and refuses to start a run that would do nothing (issue #27).
+        """
+        try:
+            summary = summarise_selection(self.sb)
+        except Exception as exc:  # noqa: BLE001 - a broken read must not break the page
+            self._summary.setText(f"Could not summarise the selection: {exc}")
+            return
+
+        self._summary.setText(summary.describe())
+        if not self._busy:
+            self._run.setEnabled(not summary.is_empty)
+
     # --- actions ----------------------------------------------------------
     def start_run(self) -> None:
         """Clear the last run's view and start processing in the background.
@@ -191,6 +226,13 @@ class ProcessingPage(Page):
         Public so the setup wizard can hand the user straight to a run ("Process
         all my targets") without them hunting for the button.
         """
+        # Warn before committing to a run that looks too big for the disk, but
+        # never block it (issue #27).
+        warning = disk_warning(self.sb)
+        if warning is not None and not self._confirm_low_disk(warning.describe()):
+            return
+
+        self._busy = True
         self._tasks.clear()
         self._targets.clear()
         self._masters.clear()
@@ -210,6 +252,21 @@ class ProcessingPage(Page):
             on_finished=self._on_finished,
             on_failed=self._on_failed,
         )
+
+    def _confirm_low_disk(self, message: str) -> bool:
+        """Ask before a run that looks too big for the free space (issue #27).
+
+        A *warning*, not a gate: the default is to continue, so the user only has
+        to click through if they really do not have the room.
+        """
+        answer = QMessageBox.warning(
+            self,
+            "Low disk space",
+            f"{message}\n\nStart the run anyway?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        return answer == QMessageBox.StandardButton.Yes
 
     def _on_cancel(self) -> None:
         if self._worker is not None:
@@ -233,11 +290,13 @@ class ProcessingPage(Page):
         self.status.emit("Processing failed.")
 
     def _finish(self) -> None:
+        self._busy = False
         self._progress.setRange(0, 100)
         self._progress.setValue(100)
-        self._run.setEnabled(True)
         self._cancel.setEnabled(False)
         self._spinner.stop()
+        # Re-enable the button only if there is still something to run (issue #27).
+        self.refresh()
 
     # --- core event rendering --------------------------------------------
     def _on_event(self, kind: str, data: dict) -> None:
@@ -272,6 +331,12 @@ class ProcessingPage(Page):
                 self._caption.setText(str(notes))
         elif kind == events.EVENT_PREFLIGHT_FINISHED:
             self._on_preflight_finished(data)
+        elif kind == events.EVENT_DISK_WARNING:
+            # A warning, not a failure: the run carries on (issue #27).  It lands
+            # beside the run button, where the *what will run* line lives.
+            message = str(data.get("message") or "Low disk space.")
+            self._summary.setText(message)
+            self.status.emit(message)
         elif kind == events.EVENT_REINDEX_PROGRESS:
             # The pre-run index pass (see Processing.reindex_if_needed) reports the
             # same events as the Repositories page's re-index button.

@@ -46,6 +46,7 @@ from starbash.exception import (
 )
 from starbash.filtering import FallbackToImageException, filter_by_requires
 from starbash.fits import canonical_fits_path, resolve_declared_outputs
+from starbash.plan import DiskEstimate, TargetPlan, disk_warning, summarise_selection
 from starbash.preferences import auto_reindex_enabled
 from starbash.processed_target import ProcessedTarget
 from starbash.processing_like import ProcessingLike
@@ -288,6 +289,11 @@ class Processing(ProcessingLike):
             None  # The target we are currently processing (with extra runtime metadata)
         )
         self.stage: StageDict | None = None  # the stage we are currently processing
+
+        #: True while only *planning* (see :func:`plan_target`): the graph is built
+        #: and the configs are written, but nothing runs - so a target must not be
+        #: stamped as processed (issue #27).
+        self.planning = False
 
         self.results: list[ProcessingResult] = []
 
@@ -664,6 +670,10 @@ class Processing(ProcessingLike):
             master_results = self.run_master_stages()
             results.extend(master_results)
 
+        # Warn (never block) when the selected frames look too big to fit: the
+        # front ends decide how to say so (issue #27).
+        self._publish_disk_warning(sessions)
+
         # --- preflight: build the task graph for every target, run nothing ---
         # Targets run one at a time (rather than as one big doit run) so each gets
         # its own run boundary (run.started / run.finished) and the cull can be
@@ -840,6 +850,34 @@ class Processing(ProcessingLike):
             if pt is not None:
                 return pt
         return None
+
+    def _publish_disk_warning(self, sessions: list[SessionRow]) -> DiskEstimate | None:
+        """Warn when the selected frames look too big for the free disk space.
+
+        A *warning*, never a gate (issue #27): the run proceeds either way, and
+        the front ends decide how to say so (the CLI's run view prints it, the GUI
+        puts it beside the run button and confirms before starting).
+
+        Returns:
+            The estimate when it was short of space, else ``None``.
+        """
+        try:
+            estimate = disk_warning(self.sb, sessions)
+        except Exception as exc:  # noqa: BLE001 - a warning must never break a run
+            logging.debug("Could not estimate the run's disk use: %s", exc)
+            return None
+        if estimate is None:
+            return None
+        events.publish(
+            events.EVENT_DISK_WARNING,
+            {
+                "needed": estimate.needed_bytes,
+                "free": estimate.free_bytes,
+                "path": str(estimate.path),
+                "message": estimate.describe(),
+            },
+        )
+        return estimate
 
     def _publish_master_cull(
         self,
@@ -2613,3 +2651,64 @@ class Processing(ProcessingLike):
             # Store that FileInfo so that any task that needs to know our final output dir can find it.  This is useful
             # so we can read/write our per-target .starbash/main.toml file...
             self.context["final_output"] = self.context["output"]
+
+
+# ---------------------------------------------------------------------------
+# Planning one target (issue #27)
+# ---------------------------------------------------------------------------
+
+
+def _context_target_dir(proc: Processing) -> str:
+    """The output directory the planner resolved for its target.
+
+    ``Processing`` records it in the context while planning (``_set_output_by_kind``
+    -> ``_get_output_by_repo``), so this is the target's real directory even when
+    the graph came out empty (e.g. no calibration frames yet).
+    """
+    base = getattr(proc.context.get("output"), "base", None)
+    return str(base) if base else ""
+
+
+def plan_target(sb: Starbash, target: str) -> TargetPlan:
+    """Work out what a run of ``target`` would do, running no tool.
+
+    Builds the target's task graph - the same preflight a run performs - which
+    materializes its ``.starbash`` config (where the Targets screen keeps its
+    options) and then reports the stages and size.
+
+    Safe for a target that has never been processed: that is the point (issue
+    #27) - it lets the options be set *before* the first run.  It lives here, not
+    in :mod:`starbash.plan`, because building the graph is what ``Processing``
+    does (and ``plan`` must stay importable without ``doit``).
+    """
+    name = normalize_target_name(target)
+    target_dir = ""
+    with Processing(sb) as proc:
+        proc.planning = True
+        try:
+            proc._create_tasks(sb.search_session(), [name])
+        except Exception as exc:  # noqa: BLE001 - a partial plan is still useful
+            # Planning is best-effort.  ``ProcessedTarget.__init__`` writes the
+            # target's config (with every stage) before anything can fail, and
+            # that config is all the explorer needs - so a target with no indexed
+            # sessions, or no calibration yet, still gets editable options.
+            logging.debug("Planning %s was partial: %s", name, exc)
+        target_dir = _context_target_dir(proc)
+
+    match = next((t for t in summarise_selection(sb).targets if t.name == name), None)
+    stages: list[str] = []
+    processed = False
+    path = Path(target_dir) if target_dir else None
+    if path is not None and path.is_dir():
+        opened = ProcessedTarget.open(path)
+        stages = [stage for stage, _excluded in opened.stage_entries()]
+        processed = opened.has_run
+
+    return TargetPlan(
+        target=name,
+        path=target_dir,
+        stages=stages,
+        sessions=match.sessions if match else 0,
+        frames=match.frames if match else 0,
+        processed=processed,
+    )

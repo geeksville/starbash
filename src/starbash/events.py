@@ -58,6 +58,7 @@ __all__ = [
     "EVENT_MERGE_FINISHED",
     "EVENT_PROCESS_TARGET",
     "EVENT_PREFLIGHT_FINISHED",
+    "EVENT_DISK_WARNING",
     "EVENT_RUN_STARTED",
     "EVENT_RUN_FINISHED",
     "EVENT_LOG_MESSAGE",
@@ -110,6 +111,10 @@ EVENT_PROCESS_TARGET = "process.target"
 #: {drop: [run label, ...]} where ``drop`` lists master runs the selected targets
 #: do not need, so observers can remove them from the displayed pipeline.
 EVENT_PREFLIGHT_FINISHED = "preflight.finished"
+#: The selected frames look too big for the free disk space (issue #27).  A
+#: *warning*, never a gate: the run proceeds, and the front end decides how to say
+#: so.  data: {needed, free, path, message}
+EVENT_DISK_WARNING = "disk.warning"
 #: A processing run started (for the target in data). data: {target, total}
 EVENT_RUN_STARTED = "run.started"
 #: A processing run finished. data: {target, run: {..plain run-tree..}}

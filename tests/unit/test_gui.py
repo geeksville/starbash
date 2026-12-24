@@ -1413,17 +1413,30 @@ def test_processing_page_marks_links_and_opens_them(qtbot, app_context, bus, mon
     assert opened == ["file:///out/stack.fits"]
 
 
-def test_processing_page_disables_buttons_and_shows_spinner(qtbot, app_context, bus, monkeypatch):
+def test_processing_page_disables_buttons_and_shows_spinner(
+    qtbot, app_context, bus, monkeypatch, setup_test_environment
+):
     """Starting a run disables Run, enables Cancel and shows the inline spinner.
 
     The job itself runs on a worker and is exercised elsewhere; here we stub
     ``start_job`` so we can observe the page's immediate feedback - which is the
     whole point: the user must see *something* is happening right away.
+
+    The selection needs something to process: since issue #27 a run that would do
+    nothing leaves the button off (see
+    ``test_processing_page_says_what_will_run``).
     """
     from starbash.ui.qt.pages.processing import ProcessingPage
 
+    repo_dir = setup_test_environment["tmp_path"] / "images"
+    repo_dir.mkdir()
+    _write_light_frame(repo_dir)
+    app_context.add_local_repo(str(repo_dir))
+
     page = ProcessingPage(app_context, bus)
     qtbot.addWidget(page)
+    page.refresh()
+    assert page._run.isEnabled() is True
 
     started: list[object] = []
 
@@ -1682,3 +1695,92 @@ def test_processing_page_reports_the_pre_run_index_pass(qtbot, app_context, bus)
     # the run has not reported a percentage yet.
     events.publish(events.EVENT_PROCESS_TARGET, {"target": "M31", "index": 1, "total": 2})
     assert page._progress.maximum() == 0
+
+
+def _write_light_frame(repo_dir) -> None:
+    """One tiny light frame, so a repo has something to index."""
+    from astropy.io import fits as astropy_fits
+
+    hdu = astropy_fits.PrimaryHDU()
+    hdu.header["DATE-OBS"] = "2025-01-01T20:00:00"
+    hdu.header["IMAGETYP"] = "Light"
+    hdu.header["FILTER"] = "Ha"
+    hdu.header["OBJECT"] = "M42"
+    hdu.header["TELESCOP"] = "rig-one"
+    hdu.header["EXPTIME"] = 120.0
+    astropy_fits.HDUList([hdu]).writeto(repo_dir / "light0.fit", overwrite=True)
+
+
+def test_processing_page_says_what_will_run(qtbot, app_context, bus, setup_test_environment):
+    """Issue #27: the run follows the selection, so the page states it out loud."""
+    from starbash.ui.qt.pages.processing import ProcessingPage
+
+    page = ProcessingPage(app_context, bus)
+    qtbot.addWidget(page)
+
+    # Nothing indexed yet: nothing to run, and the button says so by being off.
+    page.refresh()
+    assert "Nothing to process" in page.summary_label.text()
+    assert page.run_button.isEnabled() is False
+
+    # One light session of one target: the summary names it and the run is armed.
+    repo_dir = setup_test_environment["tmp_path"] / "images"
+    repo_dir.mkdir()
+    _write_light_frame(repo_dir)
+    app_context.add_local_repo(str(repo_dir))
+    page.refresh()
+
+    assert page.summary_label.text() == "Will process: m42 (1 session, 1 frame)"
+    assert page.run_button.isEnabled() is True
+
+
+def test_processing_page_shows_a_disk_warning(qtbot, app_context, bus):
+    """Issue #27: the core's disk warning lands beside the run button."""
+    from starbash.ui.qt.pages.processing import ProcessingPage
+
+    page = ProcessingPage(app_context, bus)
+    qtbot.addWidget(page)
+
+    events.publish(
+        events.EVENT_DISK_WARNING,
+        {"message": "Low disk space: this run may need about 9.1 GB."},
+    )
+
+    assert page.summary_label.text() == "Low disk space: this run may need about 9.1 GB."
+
+
+def test_processing_page_confirms_a_low_disk_run(
+    qtbot, app_context, bus, monkeypatch, setup_test_environment
+):
+    """A run that looks too big asks first - and a *yes* still runs it (#27)."""
+    from pathlib import Path
+
+    import starbash.ui.qt.pages.processing as processing_page
+    from starbash.plan import DiskEstimate
+    from starbash.ui.qt.pages.processing import ProcessingPage
+
+    repo_dir = setup_test_environment["tmp_path"] / "images"
+    repo_dir.mkdir()
+    _write_light_frame(repo_dir)
+    app_context.add_local_repo(str(repo_dir))
+
+    page = ProcessingPage(app_context, bus)
+    qtbot.addWidget(page)
+
+    started: list[object] = []
+    monkeypatch.setattr(page, "start_job", lambda job, **kwargs: started.append(job))
+    monkeypatch.setattr(
+        processing_page,
+        "disk_warning",
+        lambda sb, sessions=None: DiskEstimate(
+            needed_bytes=10**12, free_bytes=1, path=Path("/tmp")
+        ),
+    )
+
+    monkeypatch.setattr(page, "_confirm_low_disk", lambda message: False)
+    page.start_run()
+    assert started == []  # the user said no, so nothing started
+
+    monkeypatch.setattr(page, "_confirm_low_disk", lambda message: True)
+    page.start_run()
+    assert started  # ... and a yes still runs it (a warning, not a gate)

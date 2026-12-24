@@ -292,6 +292,9 @@ class SimpleLoggingEventHandler(CliEventHandler):
             self._note_run(data)
         elif kind == events.EVENT_PREFLIGHT_FINISHED:
             self._drop_runs(data)
+        elif kind == events.EVENT_DISK_WARNING:
+            # A warning, not a failure: the run carries on (issue #27).
+            self._line(str(data.get("message") or "Low disk space."), style="yellow")
         elif kind == events.EVENT_TOOL_STARTED:
             self._line(f"Running: {data.get('cmd') or ''}")
         elif kind == events.EVENT_TOOL_OUTPUT:

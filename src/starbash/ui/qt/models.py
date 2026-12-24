@@ -218,8 +218,9 @@ REPO_COLUMNS = [
 TARGET_COLUMNS = [
     # The target list is deliberately a narrow picker: the selected target's
     # details (stages, sessions, options) fill the rest of the page, and the
-    # target's output path is shown there as a clickable label.
-    Column("Target", "target", 180),
+    # target's output path is shown there as a clickable label.  ``label`` carries
+    # a "not yet processed" marker for a target with no output yet (issue #27).
+    Column("Target", "label", 180),
 ]
 
 MASTER_COLUMNS = [

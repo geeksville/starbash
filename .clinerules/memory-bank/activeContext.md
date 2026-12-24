@@ -1,5 +1,51 @@
 # Active Context
 
+## Current work focus — issue #27 GUI feedback: run caption, disk warning, and options before the first run (**Phases A–D implemented 2026-12-24**)
+
+Issue [#27](https://github.com/geeksville/starbash/issues/27) asked for three GUI
+things: set options before a target's first run, show what is about to run, and warn
+about disk space. Plan (with my assessment + the user's decisions):
+`doc/plans/ui-fixes-plan.md`. **Phases A–D are built; Phase E is not started.**
+
+- **New core module `src/starbash/plan.py`** (display-free — the `cli-live-display.md`
+  rule): `summarise_selection(sb) -> SelectionSummary` (per-target session/frame
+  counts + the `describe()` one-liner, mirroring `run_all_stages`: light sessions
+  only, no-`OBJECT` skipped, names normalised), `estimate_run_bytes()` (sizes frames
+  from the stored `NAXIS`/`BITPIX` headers — no file I/O — × a documented
+  multiplier), `check_disk_space()` / `disk_warning()` / `DiskEstimate`, and the
+  light `TargetPlan` dataclass.  `plan.py` must stay importable without `doit`
+  (importing `processing` there was a cycle basedpyright rejected).
+- **`Processing.plan_target(sb, target)`** lives in `processing.py` (where the graph
+  builder is).  It builds the target's *preflight* graph — the same code path a run
+  uses — which materializes its `.starbash` config, then reports stages/size.  A new
+  `Processing.planning` flag makes `ProcessedTarget.close()` **skip
+  `_generate_report()`**, so a plan never stamps `about.generated_at` — which is what
+  `ProcessedTarget.has_run` keys on.  (The first attempt did stamp it, which is how
+  this was caught.)
+- **`ProcessedTarget.has_run`** = `about.generated_at` present → the "processed, not
+  merely planned" marker.  `services.load_targets()` now merges the processed repo's
+  dirs with every *indexed* target, tagging rows `processed` and giving them a
+  `label` (`m42 (not yet processed)`); `TARGET_COLUMNS` shows that label.
+- **Targets page**: selecting an unprocessed target plans it off the GUI thread (its
+  own `Starbash`, `BusyIndicator`) and then loads its options through the ordinary
+  `stage_options()` path — so the first run honours what the user set.  Planning is
+  best-effort: a partial plan still leaves a usable config.
+- **Disk warning** (`EVENT_DISK_WARNING`, published at preflight, *warning only* —
+  never a gate): the Processing page confirms before a run that looks too big and
+  shows the message beside the button; both CLI handlers print the line.  It is
+  wrapped in try/except — a warning must never break a run (the `FakeSb` preflight
+  tests proved that).
+- **Tests**: new `tests/unit/test_plan.py` (summary wording, estimate
+  proportionality/planes, disk short/roomy, the warning event, `plan_target`, the
+  planned-vs-processed marker), new Processing-page tests (caption, disabled when
+  empty, disk confirm), a new Targets-page test (an indexed target is listed, marked,
+  and planned on selection), and `test_targets_page.py`'s `_make_target` fixture now
+  writes `about.toml` with `generated_at` (a real processed target always has one).
+- **Not done**: Phase E (the Sessions page write-back — *Use as selection* /
+  *Process only this session*, with the multi-session caveat), the
+  `disk.space_multiplier` / confirm-threshold preferences, and the `gui.md` §5
+  glossary.
+
 ## Current work focus — Windows: the cache directory was re-indexed as light frames (**fixed 2026-12-24**)
 
 Issue [#26](https://github.com/geeksville/starbash/issues/26): processing a target
