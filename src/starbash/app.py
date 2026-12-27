@@ -140,6 +140,34 @@ def copy_images_to_dir(images: list[ImageRow], output_dir: Path) -> None:
         console.print(f"  [red]Errors: {error_count} files[/red]")
 
 
+def _plain_text(message: str) -> str:
+    """Render a Rich-markup message as plain text (for non-terminal front ends)."""
+    from rich.text import Text
+
+    try:
+        return Text.from_markup(message).plain
+    except Exception:  # noqa: BLE001 - a display detail must never break error handling
+        return message
+
+
+class UserFacingExit(typer.Exit):
+    """A ``typer.Exit`` that still carries the message a non-terminal front end shows.
+
+    Click reads only :attr:`exit_code` and prints nothing for an ``Exit``, so the CLI
+    is unaffected.  The GUI runs jobs on worker threads and shows ``str(exc)`` in its
+    error dialog, so a bare ``typer.Exit(1)`` used to reach the user as
+    ``Failed: Exit`` -- the real message had been printed to a console it does not
+    have (e.g. "the disk is full" after Sentry STARBASH-4K).
+    """
+
+    def __init__(self, code: int, message: str = "") -> None:
+        super().__init__(code)
+        self.message = message
+
+    def __str__(self) -> str:
+        return self.message
+
+
 def remap_expected_errors(exc: BaseException | None) -> BaseException | None:
     """Remap certain expected exceptions to UserHandledError for consistent handling."""
 
@@ -340,8 +368,10 @@ class Starbash:
                 else:
                     starbash.console.print(exc)
                 self.close()
-                # Raise typer.Exit to ensure proper exit code
-                raise typer.Exit(code=1)
+                # Raise typer.Exit to ensure proper exit code.  It carries the
+                # message so a front end without this console (the GUI's job
+                # dialogs) still shows *why* -- see UserFacingExit.
+                raise UserFacingExit(code=1, message=_plain_text(str(exc)))
             else:
                 handled = analytics_exception(exc)
                 self.close()
@@ -357,8 +387,9 @@ class Starbash:
                 if _is_test_env:
                     return False
 
-                # But in any case, make our app exit with an error code
-                raise typer.Exit(code=1)
+                # But in any case, make our app exit with an error code (carrying the
+                # message for the GUI, which has no console to print it to).
+                raise UserFacingExit(code=1, message=_plain_text(str(exc)))
         else:
             self.close()
 

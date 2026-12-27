@@ -47,6 +47,12 @@
   everywhere — the GUI Processing caption (`ResultSummary`, which never counts it
   as a failure), the GUI/CLI run-tree status words and the CLI's flat results
   table — while `run-log.toml` keeps the stable `"skipped"` value.
+- **A full disk reads as a message, not a crash** (`doc/plans/disk-full-error.md`):
+  `DiskFullError` + `disk_error_cause()` (in `exception.py`) turn doit's swallowed
+  `disk I/O error` (exit code 3) into a `NonSoftwareError` naming the cache dir, so
+  it is neither filed to Sentry nor shown as a bare `Failed: Exit`; a message-carrying
+  `UserFacingExit` makes `Starbash.__exit__`'s exit informative for the GUI (which
+  has no console).
 - **Type checking covers `src/` *and* `tests/`**: `just lint` runs `ruff check --fix`,
   `ruff format` and `basedpyright` over both trees (0 errors).  `Starbash.__exit__`
   propagates exceptions under pytest (a mocked `analytics_exception` used to suppress

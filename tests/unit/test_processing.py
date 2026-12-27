@@ -1486,6 +1486,75 @@ class TestRunJobsReportsDoitError:
         with pytest.raises(RuntimeError, match=r"exit code 3$"):
             proc._run_jobs()
 
+    def test_a_full_disk_is_a_user_error_not_a_crash(self, monkeypatch):
+        """A full disk must not be reported as a software bug (Sentry STARBASH-4K).
+
+        doit's SQLite dependency DB cannot be written, so doit returns exit code 3
+        and the only description is a bare "disk I/O error".  The run has to stop
+        with something the user can act on -- and it must be a ``NonSoftwareError``,
+        so ``Starbash.__exit__`` neither reports it nor hides the message.
+        """
+        from sqlite3 import OperationalError
+
+        from starbash.exception import DiskFullError, NonSoftwareError
+
+        monkeypatch.setattr("starbash.processing.to_tree", lambda tasks: "")
+        monkeypatch.setattr("starbash.processing.to_rich_string", lambda tree: tree)
+
+        cause = OperationalError("disk I/O error")
+        proc = self._processing(3, cause)
+
+        with pytest.raises(DiskFullError) as excinfo:
+            proc._run_jobs()
+
+        assert isinstance(excinfo.value, NonSoftwareError)
+        assert "disk" in str(excinfo.value).lower()
+        # The real failure stays chained, so a bug report still has it.
+        assert excinfo.value.__cause__ is cause
+
+    def test_an_unrelated_exit_code_3_stays_a_runtime_error(self, monkeypatch):
+        """Only disk/IO failures get the friendly message (STARBASH-4F is a bug)."""
+        monkeypatch.setattr("starbash.processing.to_tree", lambda tasks: "")
+        monkeypatch.setattr("starbash.processing.to_rich_string", lambda tree: tree)
+
+        proc = self._processing(3, ValueError("Two different tasks can't have a common target."))
+
+        with pytest.raises(RuntimeError) as excinfo:
+            proc._run_jobs()
+
+        from starbash.exception import DiskFullError
+
+        assert not isinstance(excinfo.value, DiskFullError)
+
+    def test_a_disk_that_fills_mid_run_is_also_a_user_error(self, monkeypatch):
+        """Sentry STARBASH-4J: the disk filled *during* the run, not before it.
+
+        A ``starnet`` task failed because the tool could not write its TIFF, and
+        then doit's own bookkeeping hit the same problem -- ``DbmDB.remove()`` from
+        ``_handle_task_error`` and ``DbmDB.dump()`` from ``Runner.finish()`` both do
+        ``_dbm[...]`` writes.  What reaches ``_run_jobs`` is therefore a *wrapped*
+        ``dbm`` error (not a bare ``OperationalError``), so the chain walk in
+        ``disk_error_cause`` is what makes the message right.
+        """
+        from sqlite3 import OperationalError
+
+        from starbash.exception import DiskFullError
+
+        monkeypatch.setattr("starbash.processing.to_tree", lambda tasks: "")
+        monkeypatch.setattr("starbash.processing.to_rich_string", lambda tree: tree)
+
+        # dbm.sqlite3 re-raises the sqlite error as a plain `error`, which is not an
+        # OSError -- only its text says what happened.
+        wrapped = RuntimeError("disk I/O error")
+        wrapped.__context__ = OperationalError("disk I/O error")
+        proc = self._processing(3, wrapped)
+
+        with pytest.raises(DiskFullError) as excinfo:
+            proc._run_jobs()
+
+        assert "disk" in str(excinfo.value).lower()
+        assert excinfo.value.__cause__ is wrapped
+
 
 class TestPublishMasterCull:
     """Tests for Processing._publish_master_cull()."""

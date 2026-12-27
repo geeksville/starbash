@@ -1484,6 +1484,43 @@ def test_processing_page_run_button_starts_a_job(qtbot, app_context, bus, monkey
     assert page._spinner.is_running() is True
 
 
+def test_a_disk_full_run_shows_the_message_not_just_exit(qtbot, app_context, bus, monkeypatch):
+    """A full disk must reach the user as a message, never as "Failed: Exit".
+
+    Regression (Sentry STARBASH-4K): the run failed inside its ``Starbash`` context,
+    which printed "the disk is full" to a console the GUI does not have and then
+    raised a bare ``typer.Exit(1)`` -- whose ``str()`` is empty, so the worker's
+    dialog said "Failed: Exit".
+    """
+    from starbash.app import Starbash
+    from starbash.exception import DiskFullError
+    from starbash.ui.qt.pages.processing import ProcessingPage
+
+    page = ProcessingPage(app_context, bus)
+    qtbot.addWidget(page)
+
+    shown: list[str] = []
+
+    def record(message: str, title: str = "Starbash") -> None:
+        shown.append(message)
+
+    monkeypatch.setattr(page, "show_error", record)
+
+    def job(report, token):
+        # The shape a real job has: it owns its Starbash, so the error passes
+        # through Starbash.__exit__ before the worker ever sees it.
+        with Starbash("test.gui.diskfull"):
+            raise DiskFullError(
+                "Starbash could not write its processing database: the disk is full."
+            )
+
+    page.start_job(job)
+
+    qtbot.waitUntil(lambda: bool(shown), timeout=5000)
+    assert "disk is full" in shown[0]
+    assert "Exit" not in shown[0]
+
+
 def test_processing_page_offers_no_masters_only_button(qtbot, app_context, bus):
     """Masters-only processing is CLI-only (``sb process masters``)."""
     from PySide6.QtWidgets import QPushButton

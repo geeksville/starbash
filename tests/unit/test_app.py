@@ -429,6 +429,42 @@ class TestStarbashLifecycle:
         # Should not call analytics_exception for typer.Exit
         mock_analytics["exception"].assert_not_called()
 
+    def test_exit_carries_the_message_for_a_front_end_without_a_console(
+        self, setup_test_environment, mock_analytics
+    ):
+        """The GUI's job dialogs have no console, so the Exit must carry the message.
+
+        Regression (Sentry STARBASH-4K): ``__exit__`` printed "the disk is full" to
+        the console and raised a bare ``typer.Exit(1)``, whose ``str()`` is empty --
+        so the GUI's worker reported it to the user as ``Failed: Exit``.
+        """
+        from starbash.app import UserFacingExit
+        from starbash.exception import DiskFullError
+
+        app = Starbash()
+        exc = DiskFullError("Starbash could not write its processing database: the disk is full.")
+
+        with pytest.raises(UserFacingExit) as excinfo:
+            app.__exit__(type(exc), exc, None)
+
+        assert excinfo.value.exit_code == 1
+        assert "disk is full" in str(excinfo.value)
+        # A disk problem is not our bug: it must not be filed as a crash.
+        mock_analytics["exception"].assert_not_called()
+
+    def test_exit_strips_rich_markup_from_the_message(self, setup_test_environment, mock_analytics):
+        """A plain-text dialog must not show the CLI's colour tags."""
+        from starbash.app import UserFacingExit
+        from starbash.exception import NonSoftwareError
+
+        app = Starbash()
+        exc = NonSoftwareError("[red]OS error:[/red] No space left on device")
+
+        with pytest.raises(UserFacingExit) as excinfo:
+            app.__exit__(type(exc), exc, None)
+
+        assert str(excinfo.value) == "OS error: No space left on device"
+
     def test_with_statement(self, setup_test_environment, mock_analytics):
         """Test using Starbash as a context manager."""
         with Starbash() as app:

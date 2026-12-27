@@ -1,5 +1,54 @@
 # Active Context
 
+## Current work focus — a full disk is a message, not a crash (Sentry STARBASH-4K **and** STARBASH-4J, **fixed 2026-12-27**)
+
+Two reports, one bug. STARBASH-4K (`op: gui.process`, 0.3.13, Windows) is the disk
+already being full *before* the run: doit's **dependency DB**
+(`<cache>/doit.db`, `dbm` backend) cannot be written, and SQLite reports it as the
+*string* `disk I/O error` — `dbm.sqlite3` re-raises that as a plain `dbm.error`
+(not an `OSError`). STARBASH-4J is the same thing *mid-run*: StarNet could not
+write its TIFF (`Cannot write TIFF file` / `IO error writing tag data`), that task
+failed, and then doit's own bookkeeping hit the full disk too (`DbmDB.remove()` from
+`_handle_task_error`, `DbmDB.dump()` from `Runner.finish()`). Both end the same way:
+
+- `DoitMain` swallowed the exception and returned exit code 3; `_run_jobs` raised
+  the opaque `RuntimeError: doit processing failed with exit code 3: disk I/O
+  error` (the STARBASH-4F `last_error` capture already got us the cause).
+- `remap_expected_errors()` passed the `RuntimeError` through (it is not an
+  `OSError`/`OperationalError`), so `analytics_exception()` **filed it as a crash**
+  and `__exit__` raised a bare `typer.Exit(1)` — whose `str()` is `""`. The CLI
+  prints the message itself; the GUI's job worker only has `str(exc)`, so the
+  dialog read **`Failed: Exit`** (verified live: reverting the fix makes the new
+  GUI test fail with `assert 'disk is full' in 'Exit'`).
+
+The 4J/4K difference that matters is the *shape* of the captured error — bare
+`OperationalError` vs. a **wrapped** `dbm` error — which is why `disk_error_cause()`
+walks the chain.
+
+**Fix.** `src/starbash/exception.py` gains `DiskFullError(NonSoftwareError)` and
+`disk_error_cause(exc)` — the latter walks `__cause__`/`__context__` for the first
+disk/IO-looking message (SQLite's `disk I/O error`, `database or disk is full`,
+`No space left on device`, a bare `OSError`, …), because the useful error is always
+wrapped. `_run_jobs` calls it on any exit code other than 0/1 and raises
+`DiskFullError` (message names the cache dir and what to do); an unrelated exit-3
+stays a `RuntimeError` — a task-graph conflict is a *bug* and must still be
+reported. `src/starbash/app.py` gains `UserFacingExit(typer.Exit)` (carries the
+message; `_plain_text()` strips Rich markup) and `__exit__` raises it instead of a
+bare `typer.Exit(1)` — Click reads only `exit_code`, so the CLI is unchanged, while
+the GUI's `Worker.run` (which reports `str(exc)`) now shows the real message. That
+fixes *every* `NonSoftwareError` in a GUI job (missing repo, OS error, …).
+
+**Tests.** `test_exception.py::TestDiskFullError`/`TestDiskErrorCause` (taxonomy;
+wrapped chain, OSError, unrelated, cyclic); `test_processing.py::TestRunJobsReportsDoitError`
+(disk cause → `DiskFullError`, unrelated exit-3 → `RuntimeError`);
+`test_app.py::TestStarbashLifecycle` (the Exit carries the message, markup stripped,
+no `analytics_exception`); `test_gui.py::test_a_disk_full_run_shows_the_message_not_just_exit`
+(end to end through a real `Starbash` + `Worker` + `Page.start_job`). Design record:
+`doc/plans/disk-full-error.md`.
+
+**Not done.** The pre-run disk warning is still warning-only, and `doit.db` is not
+moved/recreated on failure — the user restarts the run once space is freed.
+
 ## Current work focus — issue #27 GUI feedback: run caption, disk warning, and options before the first run (**Phases A–E implemented 2026-12-24**)
 
 Issue [#27](https://github.com/geeksville/starbash/issues/27) asked for three GUI

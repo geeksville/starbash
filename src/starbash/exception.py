@@ -36,6 +36,55 @@ class FilesystemUnavailableError(UserHandledError):
         self.cause = cause
 
 
+class DiskFullError(NonSoftwareError):
+    """Raised when the disk (or the volume holding our work) cannot accept more writes.
+
+    A full disk is *not* a software bug, so it must never be reported as a crash:
+    the user is told what to do instead.  Sentry STARBASH-4K is the case that
+    motivated it -- a full disk made doit's SQLite dependency DB fail with
+    ``disk I/O error``, and the opaque ``RuntimeError: doit processing failed with
+    exit code 3`` was filed as a crash report.
+    """
+
+
+#: Message fragments that mark an exception as "the disk/filesystem failed us".
+#:
+#: SQLite reports a full disk or an unavailable volume as ``disk I/O error`` -- a
+#: *string*, not an ``OSError`` -- and ``dbm.sqlite3`` (doit's dependency-DB
+#: backend) re-raises it as a plain ``dbm.error``, so the text is all we have to
+#: recognise it by.  Kept lowercase: matching is done case-insensitively.
+_DISK_ERROR_MARKERS = (
+    "disk i/o error",
+    "database or disk is full",
+    "no space left on device",
+    "read-only file system",
+    "input/output error",
+    "unable to open database file",
+)
+
+
+def disk_error_cause(exc: BaseException | None) -> str | None:
+    """Describe the disk/filesystem failure behind ``exc``, or ``None`` if there is none.
+
+    The failure that matters is usually *wrapped*: doit's SQLite dependency DB
+    raises a bare ``dbm.error('disk I/O error')`` whose context is
+    ``sqlite3.OperationalError('disk I/O error')``, and a caller only ever sees the
+    ``RuntimeError`` doit was turned into.  Walking ``__cause__``/``__context__``
+    finds it, so the run can be stopped with a message about disk space rather than
+    an opaque crash.
+    """
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        text = str(exc)
+        if isinstance(exc, OSError) or any(
+            marker in text.lower() for marker in _DISK_ERROR_MARKERS
+        ):
+            return text or type(exc).__name__
+        exc = exc.__cause__ or exc.__context__
+    return None
+
+
 def raise_missing_repo(kind: str) -> NoReturn:
     """Raise a UserHandledError indicating that a repository of the given kind is missing."""
     raise UserHandledError(
@@ -66,6 +115,8 @@ class NoSuitableMastersException(NonFatalException):
 __all__ = [
     "UserHandledError",
     "FilesystemUnavailableError",
+    "DiskFullError",
+    "disk_error_cause",
     "NonFatalException",
     "NotEnoughFilesError",
     "NoSuitableMastersException",

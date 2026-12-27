@@ -126,4 +126,14 @@ Implementation and design plans live in `doc/plans/*.md` and are tracked in git.
   `ProcessedTarget.has_run`, indexed-target listing + on-demand planning on the
   Targets screen, and the Sessions page's *Use as selection* / *Process only this
   session* write-back).
+- `doc/plans/disk-full-error.md` — a full disk made doit's SQLite dependency DB
+  fail with `disk I/O error`; doit returned exit code 3, `_run_jobs` raised an
+  opaque `RuntimeError` (reported to Sentry as STARBASH-4K), and the GUI's dialog
+  read `Failed: Exit` (the message had gone to a console it does not have). Fix:
+  `DiskFullError` + `disk_error_cause()` in `exception.py`, detected in
+  `_run_jobs`, and a message-carrying `UserFacingExit` raised by
+  `Starbash.__exit__`. **Implemented 2026-12-27.** Covers **STARBASH-4J** too — the
+  same failure when the disk fills *mid-run* (StarNet cannot write its TIFF, then
+  doit's `DbmDB.remove()`/`dump()` hit it as well); that shape arrives wrapped, which
+  is why `disk_error_cause()` walks the `__cause__`/`__context__` chain.
 

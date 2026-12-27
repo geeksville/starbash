@@ -3,10 +3,13 @@
 import pytest
 
 from starbash.exception import (
+    DiskFullError,
     NonFatalException,
+    NonSoftwareError,
     NoSuitableMastersException,
     NotEnoughFilesError,
     UserHandledError,
+    disk_error_cause,
     raise_missing_repo,
 )
 
@@ -125,3 +128,62 @@ class TestNoSuitableMastersException:
     def test_no_suitable_masters_exception_is_value_error(self):
         """Test that NoSuitableMastersException is a subclass of ValueError."""
         assert issubclass(NoSuitableMastersException, ValueError)
+
+
+class TestDiskFullError:
+    """A full disk must read as "not our bug", never as a crash (Sentry STARBASH-4K)."""
+
+    def test_it_is_a_non_software_error(self):
+        assert issubclass(DiskFullError, NonSoftwareError)
+        # Not a UserHandledError: there is no per-file decision for the user to make.
+        assert not issubclass(DiskFullError, UserHandledError)
+
+    def test_the_message_is_kept(self):
+        assert str(DiskFullError("the disk is full")) == "the disk is full"
+
+
+class TestDiskErrorCause:
+    """Recognising a disk/filesystem failure however deeply it is wrapped."""
+
+    def test_a_bare_disk_io_error_is_found(self):
+        from sqlite3 import OperationalError
+
+        assert disk_error_cause(OperationalError("disk I/O error")) == "disk I/O error"
+
+    def test_it_walks_the_wrapped_chain(self):
+        """The wrapper's own text can be silent; the cause still has to be found.
+
+        doit reports a task-graph/dependency failure as a generic message, and only
+        the inner exception says *why* -- so the walk, not the text match on the
+        outermost error, is what makes the message right.
+        """
+        from sqlite3 import OperationalError
+
+        inner = OperationalError("disk I/O error")
+        middle = RuntimeError("dbm write failed")
+        middle.__context__ = inner
+        outer = RuntimeError("doit task bookkeeping failed")
+        outer.__cause__ = middle
+
+        assert disk_error_cause(outer) == "disk I/O error"
+
+    def test_a_disk_io_error_on_the_outer_exception_is_found(self):
+        """The common case: doit surfaces the dbm error's own text (STARBASH-4J)."""
+        assert disk_error_cause(RuntimeError("disk I/O error")) == "disk I/O error"
+
+    def test_an_os_error_is_a_disk_error(self):
+        assert disk_error_cause(OSError(28, "No space left on device")) is not None
+
+    def test_an_unrelated_error_is_not_a_disk_error(self):
+        """A task-graph conflict must stay a RuntimeError (STARBASH-4F)."""
+        assert (
+            disk_error_cause(ValueError("Two different tasks can't have a common target")) is None
+        )
+        assert disk_error_cause(None) is None
+
+    def test_a_cycle_does_not_hang(self):
+        """A self-referential chain must terminate (defensive: chains are user data)."""
+        exc = RuntimeError("something else")
+        exc.__cause__ = exc
+
+        assert disk_error_cause(exc) is None

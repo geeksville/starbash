@@ -38,14 +38,17 @@ from starbash.doit import (
 )
 from starbash.doit_types import TaskDict, cleanup_old_contexts
 from starbash.exception import (
+    DiskFullError,
     NonFatalException,
     NoSuitableMastersException,
     NotEnoughFilesError,
     UserHandledError,
+    disk_error_cause,
     raise_missing_repo,
 )
 from starbash.filtering import FallbackToImageException, filter_by_requires
 from starbash.fits import canonical_fits_path, resolve_declared_outputs
+from starbash.paths import get_user_cache_dir
 from starbash.plan import DiskEstimate, TargetPlan, disk_warning, summarise_selection
 from starbash.preferences import auto_reindex_enabled
 from starbash.processed_target import ProcessedTarget
@@ -1142,6 +1145,19 @@ class Processing(ProcessingLike):
         # stages claim the same output file.
         if result_code != 0 and result_code != 1:
             cause = getattr(self.doit, "last_error", None)
+            # A full (or vanished) disk reaches us here as doit's SQLite dependency
+            # DB failing to write: doit reports exit code 3 and all we get back is a
+            # bare "disk I/O error".  That is not a software bug, so say what the
+            # user can actually do about it instead of filing a crash report
+            # (Sentry STARBASH-4K).
+            disk = disk_error_cause(cause)
+            if disk is not None:
+                raise DiskFullError(
+                    "Starbash could not write its processing database: the disk is "
+                    f"full or unavailable ({disk}).  Free up space on "
+                    f"{get_user_cache_dir()} (or point the cache at a drive with "
+                    "room) and run again."
+                ) from cause
             detail = f": {cause}" if cause is not None else ""
             raise RuntimeError(
                 f"doit processing failed with exit code {result_code}{detail}"
