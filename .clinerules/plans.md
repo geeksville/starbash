@@ -126,6 +126,15 @@ Implementation and design plans live in `doc/plans/*.md` and are tracked in git.
   `ProcessedTarget.has_run`, indexed-target listing + on-demand planning on the
   Targets screen, and the Sessions page's *Use as selection* / *Process only this
   session* write-back).
+- `doc/plans/console-encoding.md` — a Windows console on a cp1252 code page gave
+  Python a `strict` text stream, so the startup banner's 🚀 raised
+  `UnicodeEncodeError` and `sb repo add` died before doing anything — twice, since
+  the failure *reporting* hit it too (Sentry STARBASH-4G). Fix:
+  `make_output_encoding_safe()` in `starbash/os.py` (`errors="replace"`, encoding
+  untouched) called from `Starbash.__init__`, plus a `UnicodeEncodeError` →
+  `NonSoftwareError` remap with an ASCII-only, actionable message.
+  **Implemented 2026-12-27.**
+
 - `doc/plans/disk-full-error.md` — a full disk made doit's SQLite dependency DB
   fail with `disk I/O error`; doit returned exit code 3, `_run_jobs` raised an
   opaque `RuntimeError` (reported to Sentry as STARBASH-4K), and the GUI's dialog

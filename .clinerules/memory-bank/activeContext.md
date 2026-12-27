@@ -1,5 +1,43 @@
 # Active Context
 
+## Current work focus — a console that cannot encode our output must not kill the command (Sentry STARBASH-4G, **fixed 2026-12-27**)
+
+`sb repo add <path>` on a Windows console whose code page is cp1252 died before
+adding anything with `UnicodeEncodeError: 'charmap' codec can't encode character
+'\U0001f680'` — the startup banner's 🚀 — and then died *again* while reporting it
+(`ReindexView.__exit__` → `finish()` → `_line` → `console.print`), so that error was
+all the user ever saw.
+
+Two facts together: our output is full of non-ASCII (🚀, `✅`/`❌`, the run tree's
+`✓`/`⊘`/`✕`, `…`/`→`/`—`), and a non-UTF-8 console hands Python a **`strict`**
+`TextIOWrapper`, so *any* unrepresentable character raises. Rich's legacy-Windows
+renderer writes unstyled segments straight to that stream
+(`LegacyWindowsTerm.__init__` does `self.write = file.write`), so one emoji in a
+*buffered* log line is fatal — which is why it surfaced inside `add_local_repo`
+rather than at the banner. Reproduced in the container with
+`PYTHONIOENCODING=cp1252:strict` (control write raises; after the fix the banner
+prints as `? Starbash 0.3.13 starting!` and the run completes).
+
+**Fix.** `src/starbash/os.py` gains `make_output_encoding_safe()` — `reconfigure(
+errors="replace")` on `sys.stdout`/`sys.stderr` (duck-typed via `getattr`, so a test
+double or `None` under `pythonw` is skipped), called from `Starbash.__init__` before
+anything is printed. The *encoding* is untouched, so a modern terminal is unaffected
+and nothing becomes mojibake; an unrepresentable character becomes `?`. Doing it on
+all platforms also covers a POSIX shell under `LC_ALL=C`. Additionally,
+`remap_expected_errors()` now maps `UnicodeEncodeError` → `NonSoftwareError` with an
+**ASCII-only** message (`ascii()` escapes the offending character) that names the
+encoding and suggests `chcp 65001` — it has to be printable on the terminal that
+just failed. Rejected: ASCII-only output (the run tree's glyphs *are* the UI) and
+`SetConsoleOutputCP(65001)` (global console state, and mojibake unless the stream's
+encoding changes in lockstep).
+
+**Tests.** `test_os.py::TestMakeOutputEncodingSafe` (raises before / writes
+`b"? Starbash"` after; encoding kept; `StringIO`/`None`/closed stream left alone);
+`test_app.py::TestRemapExpectedErrors` (the remap, ASCII-only, `chcp 65001`; an
+unrelated error passes through) and a `TestStarbashLifecycle` case asserting
+`__exit__` never calls `analytics_exception` for it. Design record:
+`doc/plans/console-encoding.md`.
+
 ## Current work focus — a full disk is a message, not a crash (Sentry STARBASH-4K **and** STARBASH-4J, **fixed 2026-12-27**)
 
 Two reports, one bug. STARBASH-4K (`op: gui.process`, 0.3.13, Windows) is the disk

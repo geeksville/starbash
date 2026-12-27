@@ -53,6 +53,13 @@
   it is neither filed to Sentry nor shown as a bare `Failed: Exit`; a message-carrying
   `UserFacingExit` makes `Starbash.__exit__`'s exit informative for the GUI (which
   has no console).
+- **A console that cannot encode our output no longer breaks the command**
+  (`doc/plans/console-encoding.md`): `make_output_encoding_safe()` (called from
+  `Starbash.__init__`) sets `errors="replace"` on `sys.stdout`/`sys.stderr` without
+  touching their encoding, so the banner's 🚀 and the run tree's `✓`/`⊘`/`✕` render
+  as `?` on a cp1252 Windows console instead of raising `UnicodeEncodeError`
+  (STARBASH-4G); a stray `UnicodeEncodeError` is also classified as a
+  `NonSoftwareError`, with an ASCII-only message.
 - **Type checking covers `src/` *and* `tests/`**: `just lint` runs `ruff check --fix`,
   `ruff format` and `basedpyright` over both trees (0 errors).  `Starbash.__exit__`
   propagates exceptions under pytest (a mocked `analytics_exception` used to suppress

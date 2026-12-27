@@ -379,6 +379,33 @@ class TestStarbashInit:
             )
 
 
+class TestRemapExpectedErrors:
+    """Expected failures get a friendly message instead of a crash report."""
+
+    def test_a_unicode_encode_error_is_not_a_bug(self):
+        """STARBASH-4G: a console that cannot encode our output is not our bug."""
+        from starbash.app import remap_expected_errors
+        from starbash.exception import NonSoftwareError
+
+        exc = UnicodeEncodeError("charmap", "🚀 Starbash", 0, 1, "character maps to <undefined>")
+        remapped = remap_expected_errors(exc)
+
+        assert isinstance(remapped, NonSoftwareError)
+        message = str(remapped)
+        # The message has to be printable on the terminal that just failed, so the
+        # offending character is escaped rather than echoed.
+        assert message.isascii()
+        assert "charmap" in message
+        assert "\\U0001f680" in message
+        assert "chcp 65001" in message
+
+    def test_an_unrelated_error_is_passed_through(self):
+        from starbash.app import remap_expected_errors
+
+        exc = ValueError("something else")
+        assert remap_expected_errors(exc) is exc
+
+
 class TestStarbashLifecycle:
     """Tests for Starbash lifecycle methods."""
 
@@ -464,6 +491,23 @@ class TestStarbashLifecycle:
             app.__exit__(type(exc), exc, None)
 
         assert str(excinfo.value) == "OS error: No space left on device"
+
+    def test_a_terminal_encoding_error_is_not_reported_as_a_crash(
+        self, setup_test_environment, mock_analytics
+    ):
+        """STARBASH-4G: a console's code page must not be filed as a starbash bug."""
+        from starbash.app import UserFacingExit
+
+        app = Starbash()
+        exc = UnicodeEncodeError("charmap", "🚀 Starbash", 0, 1, "character maps to <undefined>")
+
+        with pytest.raises(UserFacingExit) as excinfo:
+            app.__exit__(type(exc), exc, None)
+
+        mock_analytics["exception"].assert_not_called()
+        # Whatever we tell the user has to survive that very console.
+        assert str(excinfo.value).isascii()
+        assert "chcp 65001" in str(excinfo.value)
 
     def test_with_statement(self, setup_test_environment, mock_analytics):
         """Test using Starbash as a context manager."""

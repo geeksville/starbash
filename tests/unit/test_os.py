@@ -1,12 +1,66 @@
 """Tests for starbash.os module."""
 
+import io
 import os
+import sys
 import tempfile
 from pathlib import Path
 
 import pytest
 
-from starbash.os import symlink_or_copy
+from starbash.os import make_output_encoding_safe, symlink_or_copy
+
+
+class TestMakeOutputEncodingSafe:
+    """Our output must never crash a console that cannot encode it (STARBASH-4G)."""
+
+    @staticmethod
+    def _cp1252_stream() -> tuple[io.TextIOWrapper, io.BytesIO]:
+        """A stand-in for a Windows cp1252 console: strict, so an emoji raises."""
+        raw = io.BytesIO()
+        return io.TextIOWrapper(raw, encoding="cp1252", errors="strict"), raw
+
+    def test_an_unrepresentable_character_stops_raising(self, monkeypatch):
+        """The bug: the startup banner's rocket is not in cp1252."""
+        stream, raw = self._cp1252_stream()
+        monkeypatch.setattr(sys, "stdout", stream)
+        monkeypatch.setattr(sys, "stderr", self._cp1252_stream()[0])
+
+        with pytest.raises(UnicodeEncodeError):
+            stream.write("🚀 Starbash")
+
+        make_output_encoding_safe()
+
+        stream.write("🚀 Starbash")
+        stream.flush()
+        assert raw.getvalue() == b"? Starbash"
+
+    def test_the_encoding_is_kept(self, monkeypatch):
+        """A modern terminal must not be downgraded, and nothing turns to mojibake."""
+        stream, _ = self._cp1252_stream()
+        monkeypatch.setattr(sys, "stdout", stream)
+        monkeypatch.setattr(sys, "stderr", self._cp1252_stream()[0])
+
+        make_output_encoding_safe()
+
+        assert stream.encoding == "cp1252"
+        assert stream.errors == "replace"
+
+    def test_a_stream_that_cannot_be_reconfigured_is_left_alone(self, monkeypatch):
+        """A test double has no ``reconfigure``; ``pythonw`` gives us ``None``."""
+        monkeypatch.setattr(sys, "stdout", io.StringIO())
+        monkeypatch.setattr(sys, "stderr", None)
+
+        make_output_encoding_safe()  # must not raise
+
+    def test_a_closed_stream_does_not_raise(self, monkeypatch):
+        """A stream that went away (a closed pipe) must not fail start-up either."""
+        stream, _ = self._cp1252_stream()
+        stream.close()
+        monkeypatch.setattr(sys, "stdout", stream)
+        monkeypatch.setattr(sys, "stderr", self._cp1252_stream()[0])
+
+        make_output_encoding_safe()  # must not raise
 
 
 class TestSymlinkOrCopy:

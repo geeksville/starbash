@@ -43,7 +43,7 @@ from starbash.dwarf3 import extend_dwarf3_headers
 from starbash.exception import NonSoftwareError, UserHandledError, raise_missing_repo
 from starbash.fits import read_fits_header
 from starbash.linux import linux_init
-from starbash.os import symlink_or_copy
+from starbash.os import make_output_encoding_safe, symlink_or_copy
 from starbash.paths import get_user_cache_dir, get_user_config_dir, get_user_config_path
 from starbash.score import ScoredCandidate, score_candidates
 from starbash.selection import Selection, build_search_conditions
@@ -179,6 +179,18 @@ def remap_expected_errors(exc: BaseException | None) -> BaseException | None:
     # Update: I give up, keep seeing misc reports from field.  I think all OSErrors should be considered
     # 'not a bug' until proven otherwise.
 
+    if isinstance(exc, UnicodeEncodeError):
+        # A terminal (or a redirected stream) whose encoding cannot represent our
+        # output -- the banner's rocket, "✅", the tree's "✓" -- is a terminal
+        # problem, not our bug (Sentry STARBASH-4G).  The message is deliberately
+        # ASCII-only (``ascii()`` escapes the offending character) so that printing
+        # it cannot hit the very failure it is describing.
+        character = exc.object[exc.start : exc.end]
+        return NonSoftwareError(
+            f"[red]Cannot encode our output[/red] as {exc.encoding}: {exc.reason} "
+            f"(character {ascii(character)}). "
+            "Use a UTF-8 terminal (on Windows run 'chcp 65001' first) and retry."
+        )
     if isinstance(exc, OperationalError):
         return NonSoftwareError(f"[red]Database IO error:[/red] {exc}")
     elif isinstance(exc, OSError):  # Was FileNotFoundError
@@ -216,6 +228,11 @@ class Starbash:
         )
 
         starbash.console = console  # Update the global console to use the progress version
+
+        # A console whose code page cannot represent our output must not kill the
+        # command before it starts (Sentry STARBASH-4G): do this before anything is
+        # printed -- the banner below, and every log line before it.
+        make_output_encoding_safe()
 
         # Must be **after** _init_analytics otherwise we can get mutex locks later while emitting logs
         setup_logging(starbash.console)
