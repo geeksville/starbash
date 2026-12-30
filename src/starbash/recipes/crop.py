@@ -131,12 +131,20 @@ def crop_rectangle(
     height: int,
     crop_width: int | str = "80%",
     crop_height: int | str = "80%",
+    offset_x: int = 0,
+    offset_y: int = 0,
 ) -> tuple[int, int, int, int]:
-    """Return a centered crop rectangle using the configured axis sizes.
+    """Return a crop rectangle using the configured axis sizes and offset.
 
     Each generated dimension is rounded down to the nearest multiple of
     :data:`CROP_MULTIPLE` (never up), so the requested size is preserved as
     closely as possible while remaining aligned for downstream tools.
+
+    ``offset_x``/``offset_y`` move the rectangle off the image centre, in pixels: positive is
+    right/down.  Two sessions that framed a target slightly differently leave the object - and the
+    cleanest part of the stack - off-centre, which a centred crop cannot recover (issue #38).  The
+    offset is clamped so the rectangle always stays inside the image: a crop running off the edge
+    is rejected by Siril, so the request is honoured as far as it fits.
     """
     if width <= 0 or height <= 0:
         raise ValueError(f"Image dimensions must be positive, got {width}x{height}")
@@ -158,8 +166,11 @@ def crop_rectangle(
 
     if actual_width < 1 or actual_height < 1:
         raise ValueError(f"Crop dimensions produce an empty crop for {width}x{height}")
-    crop_x = (width - actual_width) // 2
-    crop_y = (height - actual_height) // 2
+    crop_x = (width - actual_width) // 2 + int(offset_x)
+    crop_y = (height - actual_height) // 2 + int(offset_y)
+    # Keep the rectangle inside the image (see the offset note above).
+    crop_x = max(0, min(crop_x, width - actual_width))
+    crop_y = max(0, min(crop_y, height - actual_height))
     return crop_x, crop_y, actual_width, actual_height
 
 
@@ -169,6 +180,8 @@ def crop_files(
     rotate_deg: int | float = 0,
     crop_width: int | str = "80%",
     crop_height: int | str = "80%",
+    offset_x: int = 0,
+    offset_y: int = 0,
     flip_x: bool = False,
     flip_y: bool = False,
 ) -> None:
@@ -179,6 +192,9 @@ def crop_files(
 
     * ``flip_x=True`` mirrors horizontally (left-to-right, Siril ``mirrory``).
     * ``flip_y=True`` mirrors vertically (top-to-bottom, Siril ``mirrorx``).
+
+    ``offset_x``/``offset_y`` shift that rectangle off the centre, in pixels (positive is
+    right/down), for a stack whose object is not in the middle (issue #38).
 
     The rotation angle is normalized into ``[0, 360)``. An exact quarter turn
     keeps the whole rotated canvas, so ``rotate_deg = 90`` (or ``270``) swaps the
@@ -192,6 +208,9 @@ def crop_files(
         raise ValueError("crop_files requires equal numbers of input and output paths")
     parse_crop_size("crop_width", crop_width)
     parse_crop_size("crop_height", crop_height)
+    for name, value in (("offset_x", offset_x), ("offset_y", offset_y)):
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError(f"{name} must be a whole number of pixels, got {value!r}")
     if isinstance(rotate_deg, bool) or not isinstance(rotate_deg, (int, float)):
         raise ValueError(f"rotate_deg must be numeric, got {rotate_deg!r}")
     if not math.isfinite(rotate_deg):
@@ -225,7 +244,7 @@ def crop_files(
     for input_path, output_path in zip(input_paths, output_paths, strict=True):
         width, height = read_dimensions(input_path)
         crop_x, crop_y, actual_width, actual_height = crop_rectangle(
-            width, height, crop_width, crop_height
+            width, height, crop_width, crop_height, offset_x, offset_y
         )
         commands.extend(
             [

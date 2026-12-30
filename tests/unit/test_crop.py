@@ -1,6 +1,7 @@
 """Tests for reusable crop recipe helpers."""
 
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -17,6 +18,28 @@ SIRIL_AVAILABLE = tools["siril"].is_available
 
 class TestCropRectangle:
     """Tests for centered crop geometry."""
+
+    def test_offset_shifts_the_rectangle_off_centre(self):
+        # 80% of 1000x800 is 800x640, so the centred crop starts at (100, 80): the offset
+        # moves it right and up from there (issue #38).
+        assert crop.crop_rectangle(1000, 800, "80%", "80%", 40, -30) == (140, 50, 800, 640)
+
+    def test_offset_is_clamped_to_keep_the_crop_inside_the_image(self):
+        # (1000-800, 800-640) = (200, 160) is as far as it can go before leaving the image;
+        # a larger request is honoured as far as it fits rather than rejected by Siril.
+        assert crop.crop_rectangle(1000, 800, "80%", "80%", 5000, 5000) == (200, 160, 800, 640)
+        assert crop.crop_rectangle(1000, 800, "80%", "80%", -5000, -5000) == (0, 0, 800, 640)
+
+    def test_without_an_offset_the_crop_is_still_centred(self):
+        assert crop.crop_rectangle(1000, 800, "80%", "80%", 0, 0) == crop.crop_rectangle(1000, 800)
+
+    def test_crop_files_rejects_a_fractional_offset(self, tmp_path):
+        # The crop maths works in pixels, so a non-integer is a mistake worth reporting --
+        # and it is caught before any file is touched.  A recipe feeds these in as plain
+        # values, so the type checker is widened on purpose here.
+        bad_offset: Any = 1.5
+        with pytest.raises(ValueError, match="offset_x must be a whole number"):
+            crop.crop_files([tmp_path / "in.fit"], [tmp_path / "out.fit"], offset_x=bad_offset)
 
     def test_calculates_centered_eighty_percent_crop(self):
         assert crop.crop_rectangle(1000, 800) == (100, 80, 800, 640)

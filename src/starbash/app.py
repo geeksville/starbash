@@ -654,6 +654,20 @@ class Starbash:
         if processed_repo is not None:
             conditions.append(SearchCondition("r.url", "<>", processed_repo.url))
 
+    def session_frame_counts(self, session: SessionRow) -> tuple[int, int]:
+        """Count a session's frames as ``(raw, finished)``.
+
+        The stored ``num_images`` is an index-time aggregate: it counts every indexed light frame
+        of that target, *including* the stacks an earlier run wrote back into the output folder.
+        The pipeline never consumes those (``processed_ok=False``), so a page reporting the raw
+        aggregate disagreed with what a run would actually stack - "340 frames" for a 318-frame
+        night, with no way to check the selection (issue #38).  Counting through the same query
+        and the same predicate the pipeline uses keeps the two in step.
+        """
+        finished = len(self.get_session_images(session, processed_ok=True))
+        raw = len(self.get_session_images(session))
+        return raw, finished - raw
+
     def get_session_images(self, session: SessionRow, processed_ok: bool = False) -> list[ImageRow]:
         """
         Get all images belonging to a specific session.

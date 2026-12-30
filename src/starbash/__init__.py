@@ -42,6 +42,23 @@ verbose_output = False
 process_masters = True
 
 
+def to_local_datetime(date_iso: str) -> datetime | None:
+    """Parse an ISO timestamp and convert it to the observer's local time.
+
+    Sessions store UTC (``DATE-OBS``), so a night that runs past midnight UTC prints as the
+    *next* day - and two different evenings then look identical (issue #38).  Display code
+    converts through here; code that puts a date in a *filename* keeps :func:`to_shortdate`,
+    because renaming a product would redo work on every incremental run.
+
+    Returns:
+        The local datetime, or ``None`` when the value cannot be parsed.
+    """
+    try:
+        return datetime.fromisoformat(date_iso).astimezone()
+    except (ValueError, TypeError):
+        return None
+
+
 def to_shortdate(date_iso: str) -> str:
     """Convert ISO UTC datetime string to local short date string (YYYY-MM-DD).
 
@@ -51,12 +68,15 @@ def to_shortdate(date_iso: str) -> str:
     Returns:
         Short date string in YYYY-MM-DD format
     """
-    try:
-        dt_utc = datetime.fromisoformat(date_iso)
-        dt_local = dt_utc.astimezone()
-        return dt_local.strftime("%Y-%m-%d")
-    except (ValueError, TypeError):
-        return date_iso
+    local = to_local_datetime(date_iso)
+    return local.strftime("%Y-%m-%d") if local is not None else date_iso
 
 
-__all__ = ["console", "to_shortdate", "log_filter_level", "force_regen", "verbose_output"]
+__all__ = [
+    "console",
+    "to_shortdate",
+    "to_local_datetime",
+    "log_filter_level",
+    "force_regen",
+    "verbose_output",
+]

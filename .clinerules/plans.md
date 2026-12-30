@@ -195,6 +195,18 @@ Implementation and design plans live in `doc/plans/*.md` and are tracked in git.
   **Implemented 2026-12-30.** *Follow-up done 2026-12-30:* 0.1.9 is released and pinned, so
   `write_config_fully()` is deleted and the three sites call `repo.write_config()`; with 0.1.8's
   behaviour restored the guard test fails again (`['ngc7000'] == ['m42']`).
+- `doc/plans/session-counts-dates-crop.md` — issue #38: three suggestions from a user's runs.
+  (1) Sessions counted raw and finished frames together (the stored `num_images` is an index-time
+  aggregate that includes the stacks an earlier run wrote back), so 318 raw frames + 22 finished
+  showed as "340"; a shared `Starbash.session_frame_counts()` uses the same query and the same
+  predicate the pipeline uses, and the *Frames* column renders "318 raw + 22 finished".
+  (2) A session's `start` was printed verbatim, so a UTC evening read as the next day and two
+  nights looked identical; `to_local_datetime()` + a *Start* column show local `YYYY-MM-DD HH:MM`
+  (while `to_shortdate` stays as-is — its value ends up in output *filenames*).
+  (3) `crop` always kept the centre; `crop_rectangle()`/`crop_files()` take `offset_x`/`offset_y`
+  pixels (clamped to stay inside the image), and `starbash-recipes/common/crop.toml` grows the two
+  parameters — the submodule commit is prepared for the recipe repo's owner to push.
+  **Implemented 2026-12-30.**
 - `doc/plans/session-frame-target.md` — issue #35: one night shot A, then B, then A gave session
   A ten frames but handed the pipeline **fourteen** (all of B's), because
   `Starbash.get_session_images()` selected by the session's `start`/`end` range (which

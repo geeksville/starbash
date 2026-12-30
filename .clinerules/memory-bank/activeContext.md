@@ -68,6 +68,37 @@ four of B's included. Nothing before registration filtered them out.
   from a legitimate session.
 
 
+## Current work focus — raw vs finished frame counts, honest session dates, off-centre crops (issue #38, **implemented 2026-12-30**)
+
+Issue [#38](https://github.com/geeksville/starbash/issues/38) (0.3.14): three small things from a
+user's runs, all taken.
+
+- **(1) Sessions counted raw and finished frames together.** Two nights of the Pacman Nebula showed
+  340 and 668 frames when 318 and 667 were raw. The stored `num_images` is an *index-time*
+  aggregate: it counts every indexed light frame of that target, including the stacks an earlier run
+  wrote back into the output folder — while the pipeline never consumes those
+  (`get_session_images(processed_ok=False)`). **Fix:** `Starbash.session_frame_counts()` returns
+  `(raw, finished)` from the same query and the same `fits.is_processed_frame()` predicate the
+  pipeline uses, `load_sessions()` puts them in the row, and the *Frames* column renders
+  "318 raw + 22 finished" (via the new `Column.row_fmt`, which sees the whole row so the services can
+  keep returning plain data).
+- **(2) Session dates did not match the evening they were shot.** Sessions from December 21 and 22
+  both read `2026-12-22`: the *Start* column printed the stored UTC stamp verbatim. **Fix:**
+  `to_local_datetime()` (shared with `to_shortdate`) and a *Start* column showing local
+  `YYYY-MM-DD HH:MM`. `to_shortdate()` itself is deliberately unchanged — its value goes into output
+  *filenames* (`context["date"]`), so changing it would rename products and redo work.
+- **(3) Crops were always centred.** **Fix:** `crop_rectangle()`/`crop_files()` take
+  `offset_x`/`offset_y` in pixels (positive is right/down), clamped so the crop stays inside the
+  image, and `starbash-recipes/common/crop.toml` declares both (default 0 = today's behaviour). The
+  recipe file is edited in the submodule and **handed over staged** — the recipe repo's owner pushes
+  it, then `starbash-recipes` is bumped (issue #33's pattern).
+- **Tests** (the two behavioural ones were shown to fail pre-fix): `test_crop.py`'s offset/clamp/
+  validation cases, `test_app.py::TestSessionFrameCounts` (a raw frame + a `STACKCNT` stack count as
+  `(1, 1)`), and the GUI column tests — with the old columns in place the page renders "340" for the
+  row that now reads "318 raw + 22 finished".
+- **Not done:** the dashboard headline totals still sum `num_images` (they answer "how much did I
+  shoot"), and the CLI's session tables are unchanged — the shared helper makes both small follow-ups.
+
 ## Current work focus — a selection that goes A → B → A left B on disk (issue #34, **fixed 2026-12-30**)
 
 Issue [#34](https://github.com/geeksville/starbash/issues/34) (0.3.14, Windows, toml-repo 0.1.8): with target
