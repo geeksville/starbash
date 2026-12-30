@@ -102,6 +102,34 @@ gh pr merge <pr> --merge --delete-branch
 - `Fixes #<n>` in the PR body is what **closes the issue** when the PR merges.
 - This repo merges PRs with **merge commits** (`gh pr merge --merge`), matching its
   dependabot history.
+- **The matrix takes ~10 minutes.** It is a three-OS run (ubuntu + macOS + Windows; the
+  latter two are the slow ones) and `gh pr checks <pr> --watch` blocks for the whole
+  time. Early on, a job that is `queued` with `runner_name: null` and `steps: 0` is
+  normal — there is nothing to fix. Budget ~10 minutes before judging CI.
+
+### When CI looks stuck
+
+A job parked at *"Waiting for a runner to pick up this job…"* for more than ~10 minutes is
+usually **GitHub's** problem, not ours. Check the status page before touching any workflow:
+
+```bash
+curl -s https://www.githubstatus.com/api/v2/summary.json \
+  | python3 -c "import json,sys; d=json.load(sys.stdin); \
+      print([c['status'] for c in d['components'] if c['name']=='Actions'], d['incidents'][:1])"
+```
+
+`degraded_performance` on the `Actions` component, or a live incident, means wait — do not
+rewrite the YAML. Rule our side out first:
+
+- `ci.yml` already has `pull_request:` (its `branches` filter matches the **base** branch,
+  so `['**']` covers everything — the PR run exists as proof);
+- the repo is **public** (so not an exhausted-minutes limit) and has **0 self-hosted
+  runners** (the `labels: [ubuntu-latest]`-style entries are GitHub-hosted);
+- the `ci` environment has **no protection rules**, so nothing is waiting for approval.
+
+If the user grants a **one-time** exception to merge without checks, record why in the
+merge commit body (`gh pr merge <pr> --merge --subject … --body …`) and still list the
+local evidence (lint, full suite, tests that fail pre-fix).
 
 ## 10. Record it, then hand over
 
@@ -113,6 +141,39 @@ gh pr merge <pr> --merge --delete-branch
 - Report the touched files, and propose the exact `git add … && git commit -m …` for
   anything you left uncommitted.
 
+## 11. Clean up afterwards
+
+```bash
+git fetch origin main
+git --no-pager log --oneline origin/main -3        # the merge commit and the work
+gh pr view <pr> --json state,mergeCommit           # MERGED
+gh issue view <n> --json state                     # CLOSED - "Fixes #<n>" did it
+```
+
+- **This skill overrides the "never touch `main`" clause: syncing `main` is allowed here.**
+  `.clinerules/collaboration.md` normally reserves history moves to the human, but a
+  fix→PR→merge flow is not finished while `main` is stale, so once the merge has landed:
+  - `git switch main && git pull --ff-only origin main` — **fast-forward only**. Never
+    `git merge`, `git rebase` or force-push onto `main`; a real merge commit is still the
+    human's call (this repo merges PRs server-side with `gh pr merge --merge`, which is
+    what produces the merge commit).
+  - A `git switch` needs a clean tree, so commit or hand over the working changes first.
+    If the sync is all you need, `git fetch origin main:main` fast-forwards the local
+    `main` ref without leaving the working branch (it accepts fast-forwards only, so it
+    cannot rewrite history).
+  - Confirm it: `git --no-pager log --oneline -2 main`.
+- **Never bundle unrelated tidy-ups into the fix PR.** A workflow tweak or doc fix is not
+  part of the issue: give it its own commit and its own PR. Critically, if such a commit
+  already sits on the fix branch, **do not pass `--delete-branch`** to `gh pr merge` — it
+  deletes the local branch and takes the unpushed follow-up commit with it. Merge with
+  `gh pr merge <pr> --merge` and keep the branch until that follow-up is delivered.
+- **Tidy the run queue.** Under a GitHub outage (or simply several quick pushes) stale
+  `queued` runs pile up; cancel the duplicates with `gh run cancel <run-id>`, and let
+  `ci.yml`'s `concurrency` group cancel superseded runs (`push` is limited to `main`
+  precisely so a PR is not validated twice for the same commit).
+- **Uncommitted leftovers are fine to hand over** — list the touched files and propose the
+  exact `git add … && git commit -m …` instead of committing them yourself.
+
 ## Checklist
 
 - [ ] Issue read; its diagnosis verified in the code, not assumed
@@ -121,5 +182,8 @@ gh pr merge <pr> --merge --delete-branch
 - [ ] Smallest correct fix; shared helpers instead of duplicated logic
 - [ ] New test fails before the fix and passes after
 - [ ] `just lint` clean (0 basedpyright errors); full suite green
-- [ ] PR body says `Fixes #<n>`; PR merged
+- [ ] PR body says `Fixes #<n>`; PR merged (CI given ~10 minutes, or the outage confirmed)
 - [ ] Plan list + memory bank updated
+- [ ] `main` fast-forwarded to the merge (this skill's one carve-out from
+      `.clinerules/collaboration.md`: `git pull --ff-only`, or `git fetch origin main:main`)
+- [ ] Any follow-up commit lives on its own branch/PR, not merged away with the fix branch

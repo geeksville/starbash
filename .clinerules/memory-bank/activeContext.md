@@ -55,6 +55,22 @@ warning still runs `get_session_images()` per session on the GUI thread, so a ve
 selection can add a short pause before a run starts. A new **`fix-issue` skill**
 (`.agents/skills/fix-issue/SKILL.md`) records the report→merged-PR flow used here.
 
+**Merged without CI (a one-time exception, 2026-12-30).** PR
+[#39](https://github.com/geeksville/starbash/pull/39) landed as `4ff4353` and closed issue
+#37, but **no CI check ran**: GitHub Actions was `degraded_performance` (incident *"Delays
+in Actions runner group updates"*, open since 12:13 UTC) and every job sat at *"Waiting for
+a runner to pick up this job…"* with `runner_name: null`, `steps: 0`. The trigger was **not**
+at fault — `ci.yml` already had `pull_request:` (whose `branches` filter matches the
+*base*, so `['**']` covers all PRs; the queued `pull_request` run is the proof), the repo is
+public (so no minutes limit), `environment: ci` has `protectionRules: []`, and there are 0
+self-hosted runners. Evidence stood in for CI: lint clean, 1732 passed, and the 3 new test
+assertions fail on the pre-fix `plan.py`. The outage exposed a real waste — every branch push
+fired the three-OS matrix **twice** (once for `push: branches: ['**']`, once for the PR) — so a
+follow-up commit (`659b28f`, unpushed, on this branch) limits `push` to `main`, adds
+`concurrency: ci-${{ github.workflow }}-${{ github.ref }}` with `cancel-in-progress:`, and a
+`workflow_dispatch:` escape hatch. It needs its own PR: `gh pr merge` was deliberately run
+**without** `--delete-branch` so that commit would not be discarded with the branch.
+
 
 ## Current work focus — a console that cannot encode our output must not kill the command (Sentry STARBASH-4G, **fixed 2026-12-27**)
 
