@@ -52,6 +52,11 @@ Two independent gaps, both real:
   and the original exception is re-raised.  `Worker.run` already reports `JobCancelled` as
   "Cancelled.", so the GUI shows a user's decision instead of "doit processing failed with exit code
   3", and nothing is filed to Sentry.
+- **`Starbash.__exit__` lets a cancellation through.**  It turns everything else that leaves a run
+  into a crash report (`analytics_exception`) plus a `UserFacingExit`; without this guard the
+  `JobCancelled` was remapped on its way out, so the GUI reported a failure *and* filed it —
+  the very symptom the issue describes.  Verified before the guard existed: raising
+  `JobCancelled` inside `with Starbash(...)` came out as `UserFacingExit`.
 
 ## Tests
 
@@ -61,6 +66,7 @@ Two independent gaps, both real:
 | `tests/unit/test_tool.py::TestToolRun::test_a_cancelled_tool_is_killed_and_reported_as_cancelled` | a real 30 s `python -c sleep` child is killed and `JobCancelled` raised in ~0.25 s. Pre-fix there was no `cancel=` argument at all, and killing the shell alone left the tool alive for the full 30 s. |
 | `tests/unit/test_processing.py::TestRunJobsReportsDoitError::test_a_cancelled_run_is_not_reported_as_a_doit_failure` | exit code 3 whose cause chain holds `JobCancelled` re-raises `JobCancelled`. Pre-fix: `RuntimeError: doit processing failed with exit code 3`. |
 | `tests/unit/test_processing.py::TestContextCarriesTheCancelToken` | the token (or its absence, for the CLI) reaches the stage context. |
+| `tests/unit/test_app.py::TestCancelIsNotAFailure` | a `JobCancelled` leaving `with Starbash(...)` stays a `JobCancelled`, and nothing is handed to `analytics_exception` (pre-fix it came out as `UserFacingExit` *and* was reported). |
 
 Both behavioural tests were confirmed to fail against the pre-fix code before being kept.
 

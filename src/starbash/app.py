@@ -30,6 +30,7 @@ from starbash.analytics import (
     analytics_shutdown,
     analytics_start_transaction,
 )
+from starbash.cancel import JobCancelled
 from starbash.check_version import check_version
 from starbash.database import (
     Database,
@@ -374,6 +375,13 @@ class Starbash:
         from starbash.exception import UserHandledError
 
         exc = remap_expected_errors(exc)
+
+        # A user's *Cancel* is not a failure.  It must reach the front end as itself, so the
+        # GUI's worker reports "Cancelled." instead of filing a crash report and showing
+        # "doit processing failed with exit code 3" (issue #28).
+        if isinstance(exc, JobCancelled):
+            self.close()
+            return False
 
         handled = False
         # Don't suppress typer.Exit - it's used for controlled exit codes
