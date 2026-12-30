@@ -1,5 +1,50 @@
 # Active Context
 
+## Current work focus — a space in the output folder moved the outputs (issue #33, **fixed 2026-12-30**)
+
+Issue [#33](https://github.com/geeksville/starbash/issues/33): with the output folder set to
+`…\Starbash Output\processed`, the results went to `…\Starbash_Output\processed` — a folder the user
+never chose (their own folder held only `starbash.toml`) — and a space *higher* in the path
+(`C:\Users\Jane Smith`) made Starbash try to create `C:\Users\Jane_Smith`, which a standard user
+cannot create, so the run could not start. Two layers:
+
+1. `Processing._get_output_by_repo()` rewrote spaces in the **whole** resolved path, the repository
+   root (the folder the user picked, or its parent) included. Only the part Starbash *generates* is
+   ours to rewrite.
+2. **Why the rewrite existed:** Siril's script parser splits arguments on whitespace and only honours
+   a quote that **starts** a token. Measured with siril **1.4.4**: `cd "/tmp/a b"` ✅,
+   `save "/tmp/a b/out"` ✅, `link light -out=/tmp/a b` ❌ exit 1 (nothing written),
+   `link light -out="/tmp/a b"` ❌ (`Unknown parameter b", aborting`),
+   `link light "-out=/tmp/a b"` ✅ (**3 links written**). So a path must be **one quoted token** — and
+   our master/OSC recipes handed Siril several unquoted ones (`-out={output.base}`,
+   `-out={process_dir}`, `cd {process_dir}`, `-bias=`/`-dark=`/`-flat=`, and an unquoted
+   `load {…}` in both palettes). `tool/siril.py` additionally passed `-d {temp_dir}` — a *cache* path,
+   and a Windows username can contain a space — to the **shell** unquoted.
+
+**Fix.** `_get_output_by_repo()` now strips spaces only from the generated relative path, so the repo
+root is used exactly as configured; `tool/siril.py` quotes `-d <dir>` (`quote_executable`); and the
+recipes quote every path argument as one token (8 files in the **`starbash-recipes` submodule**):
+`link frames "-out={process_dir}"`, `cd "{process_dir}"`, `stack … "-out={output.base}"`,
+`calibrate … "-bias={input["bias"].full}"`, `load "{[…][0]}"`.
+
+**Tests.** `tests/unit/test_output_path_spaces.py`: the chosen folder keeps its spaces and no renamed
+sibling appears; a space *above* the repo is not rewritten; a static guard asserts every path
+placeholder in every recipe's Siril script is a quoted token (Siril's own tokenising rule); and a
+**real Siril** run of `master/bias.toml` with a space in *both* `process_dir` and the master output
+directory. Each half was proven separately — restoring the old `processing.py` fails the two core
+tests, restoring the unquoted recipe fails the guard + the real-Siril test. `just lint` clean
+(0 basedpyright errors); full suite **1736 passed, 1 skipped**.
+
+**Delivery note.** The recipes live in a submodule: `geeksville/starbash-recipes` must be committed and
+pushed before this branch's pointer bump is valid (a dangling gitlink makes CI's recursive checkout
+fail), and *released* users get the fix with the next recipes **tag** — the recipes URL is
+`…/starbash-recipes/v${version}` and the submodule is only the fallback.
+
+**Not done.** A third-party or user-authored recipe that hands Siril an unquoted path is still
+space-unsafe: the core cannot quote inside someone else's script text (it would double-quote the
+already-quoted `save "{…}"` uses). The guard test covers our recipes only.
+
+
 ## Current work focus — the pre-run disk warning named the wrong drive (issue #37, **fixed 2026-12-30**)
 
 Issue [#37](https://github.com/geeksville/starbash/issues/37): with

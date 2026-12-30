@@ -374,4 +374,12 @@ that prompts will hang until it times out. This environment sets `PAGER=less`, s
   behaviour, or a *relationship* (e.g. "every `{parameters.x}` a script references is
   declared" — see `TestRecipeParameterDefaults`), never a literal number read out of a
   TOML file.
+- **A recipe's Siril script must quote every path argument as one token** —
+  `link frames "-out={process_dir}"`, `cd "{process_dir}"`, `"-bias={input["bias"].full}"`.
+  Siril's parser splits arguments on whitespace and only honours a quote that *starts* the
+  token (`-out="/a b"` fails, `"-out=/a b"` works — measured with siril 1.4.4), and the
+  paths include the folder the **user** chose, which may contain a space. Never "fix" a
+  space by renaming the user's folder: `Processing._get_output_by_repo()` rewrites only the
+  part Starbash *generates*. Guarded by `tests/unit/test_output_path_spaces.py` — see
+  `doc/plans/output-path-spaces.md`.
 - Rich markup mode is on for the Typer app; SQLite row factory is `sqlite3.Row`.

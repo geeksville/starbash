@@ -156,5 +156,14 @@ Implementation and design plans live in `doc/plans/*.md` and are tracked in git.
   raw sub-frame is sized from its own raw frames. The raw/processed test became one
   shared predicate, `fits.is_processed_frame()`, used by `app.py` and `plan.py`.
   **Implemented 2026-12-30.**
+- `doc/plans/output-path-spaces.md` — issue #33: the output folder the user chose was renamed
+  (`Starbash Output` → `Starbash_Output`, and a space above it produced an uncreatable
+  `C:\Users\Jane_Smith`), because `Processing._get_output_by_repo()` rewrote spaces in the whole
+  resolved path. Measured with siril 1.4.4: a path is only safe when the **whole argument** is one
+  quoted token (`"-out=/a b"` works; `-out="/a b"` fails), so the rewrite was masking unquoted path
+  arguments in the recipes. Fix: the core rewrites only the *generated* part of the path, `tool/siril.py`
+  quotes `-d <dir>`, and 8 recipe files in the `starbash-recipes` submodule quote their path arguments.
+  **Implemented 2026-12-30** (submodule push + tag required, see the plan).
+
 
 

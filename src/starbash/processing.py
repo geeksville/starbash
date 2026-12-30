@@ -2621,12 +2621,17 @@ class Processing(ProcessingLike):
                 f"Repository '{dest_repo.url}' is missing 'repo.relative.default' configuration"
             )
 
-        # we support context variables in the relative path
+        # We support context variables in the relative path.  Only the part Starbash
+        # *generates* is kept free of spaces: Siril's script parser splits arguments on
+        # whitespace, so an unquoted path containing a space breaks the command (our
+        # recipes quote theirs - see doc/plans/output-path-spaces.md).  The repository
+        # root is the folder the **user** chose, so rewriting that would silently move
+        # their outputs to a folder they did not ask for - and, with a space higher up
+        # (e.g. ``C:\Users\Jane Smith``), it tried to create a directory they cannot
+        # even write to (issue #33).
         repo_relative = expand_context_unsafe(repo_relative, self.context)
+        repo_relative = repo_relative.replace(" ", "_")
         full_path = repo_base / repo_relative
-
-        # base_path but without spaces - because Siril doesn't like that
-        full_path = Path(str(full_path).replace(" ", r"_"))
 
         base_path = full_path.parent / full_path.stem
         if str(base_path).endswith("*"):
