@@ -1,5 +1,39 @@
 # Active Context
 
+## Current work focus — a session only holds its own target's frames (issue #35, **fixed 2026-12-30**)
+
+Issue [#35](https://github.com/geeksville/starbash/issues/35): one night indexed as A×5, B×4, A×5
+(same filter, telescope, gain) gave session A ten frames but handed the pipeline **fourteen** — all
+four of B's included. Nothing before registration filtered them out.
+
+- **Root cause.** `Starbash.get_session_images()` selected a session's frames by `date_obs` between the
+  session's `start`/`end`, plus `imagetyp`/`filter`/`telescop`; the target check was commented out
+  ("might not be set anyway"). The **time range** is what makes that wrong: `upsert_session()` extends
+  a session's `end` to its newest frame, so an A/B/A night gives A a range spanning B's frames. The
+  session *row* was already correct (`num_images` = 10) because `Database.get_session()` **does**
+  compare `object` when the frame names one — only the frame selection over-reached, and every
+  consumer inherited it: the pipeline (`_resolve_input_session`), the report's per-frame stats
+  (`ProcessedTarget._collect_sessions_info`), the GUI frames table, `sb select` and `sb process`.
+- **Fix (one shared predicate).** `Database.matches_session_target(session, image)` encodes
+  `get_session()`'s own rule: a frame naming a **different** target never joined that session, while a
+  frame with **no** `OBJECT` may have (no `object` clause is applied for it) so it is kept.
+  `get_session_images()` uses it, and `plan.py`'s private `_is_session_frame()` — added for #37 and
+  until now the only copy of the rule — now calls it, so the pipeline and the disk estimate cannot
+  drift apart.
+- **Rejected.** Filtering by target in SQL: `OBJECT` lives in the metadata JSON, not a column, so it
+  is not queryable the way `filter`/`telescop` are (the reason the check was done in Python at all).
+- **Tests.** `test_app.py::TestGetSessionImages::test_an_ab_a_night_keeps_each_session_to_its_own_target`
+  reproduces the issue exactly (14 frames in one repo: A must yield 10 of its own and B its 4) — with
+  the old `app.py` it fails with **`assert 14 == 10`**, the issue's own number. New
+  `test_database.py::TestMatchesSessionTarget` covers the predicate directly (match, normalised
+  case/spacing/hyphens, a different target, a target-less frame, a target-less session). `just lint`
+  clean (0 basedpyright errors); full suite **1742 passed, 1 skipped**.
+- **Not done.** A frame with no `OBJECT` is still accepted by every session whose filter/rig/night
+  matches, so a target-less frame shot between two targets can land in either — deliberate, because
+  `get_session()` really does let such frames join those sessions; dropping them would lose frames
+  from a legitimate session.
+
+
 ## Current work focus — a space in the output folder moved the outputs (issue #33, **fixed 2026-12-30**)
 
 Issue [#33](https://github.com/geeksville/starbash/issues/33): with the output folder set to

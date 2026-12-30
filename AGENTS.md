@@ -382,4 +382,12 @@ that prompts will hang until it times out. This environment sets `PAGER=less`, s
   space by renaming the user's folder: `Processing._get_output_by_repo()` rewrites only the
   part Starbash *generates*. Guarded by `tests/unit/test_output_path_spaces.py` — see
   `doc/plans/output-path-spaces.md`.
+- **A session only ever holds its own target's frames.** `Starbash.get_session_images()` filters
+  through `Database.matches_session_target(session, image)`: a frame naming a *different* target
+  never joined that session (`Database.get_session()` compares `object`), while a frame with no
+  `OBJECT` may have, so it is kept. This matters because a session's `start`/`end` range (extended
+  by `upsert_session()` to its newest frame) spans another target's frames on an A/B/A night —
+  exactly how B's frames reached A's stack (issue #35). The predicate is also used by the disk
+  estimate in `plan.py`, so the pipeline and the estimate share one definition
+  (`tests/unit/test_app.py::TestGetSessionImages`, `tests/unit/test_database.py::TestMatchesSessionTarget`).
 - Rich markup mode is on for the Typer app; SQLite row factory is `sqlite3.Row`.
