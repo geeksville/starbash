@@ -2036,49 +2036,6 @@ def test_processing_page_start_run_respects_the_large_run_prompt(
     assert page.run_button.isEnabled() is True  # nothing started, so nothing changed
 
 
-def test_process_job_hands_its_token_to_the_processing_run(monkeypatch):
-    """The run itself gets the job's cancel token, so *Cancel* can stop it (issue #28)."""
-    from starbash.cancel import CancelToken
-
-    from starbash.ui.qt import jobs
-
-    seen: dict[str, object] = {}
-
-    class _FakeProcessing:
-        def __init__(self, sb, cancel_token=None):
-            seen["token"] = cancel_token
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc_info):
-            return False
-
-        def reindex_if_needed(self):
-            pass
-
-        def run_all_stages(self):
-            return []
-
-    class _FakeStarbash:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc_info):
-            return False
-
-    monkeypatch.setattr("starbash.app.Starbash", _FakeStarbash)
-    monkeypatch.setattr("starbash.processing.Processing", _FakeProcessing)
-
-    token = CancelToken()
-    jobs.process_job(lambda _message: None, token)
-
-    assert seen["token"] is token
-
-
 def test_the_session_columns_show_both_counts_and_a_local_start():
     """#38: Sessions must not hide finished frames, nor print a UTC stamp verbatim.
 
@@ -2121,3 +2078,45 @@ def test_an_unparseable_start_is_shown_as_it_is():
 
     assert to_local_datetime("not a date") is None
     assert start.render({"start": "not a date"}) == "not a date"
+
+
+def test_process_job_hands_its_token_to_the_processing_run(monkeypatch):
+    """The run itself gets the job's cancel token, so *Cancel* can stop it (issue #28)."""
+    from starbash.cancel import CancelToken
+    from starbash.ui.qt import jobs
+
+    seen: dict[str, object] = {}
+
+    class _FakeProcessing:
+        def __init__(self, sb, cancel_token=None):
+            seen["token"] = cancel_token
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc_info):
+            return False
+
+        def reindex_if_needed(self):
+            pass
+
+        def run_all_stages(self):
+            return []
+
+    class _FakeStarbash:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc_info):
+            return False
+
+    monkeypatch.setattr("starbash.app.Starbash", _FakeStarbash)
+    monkeypatch.setattr("starbash.processing.Processing", _FakeProcessing)
+
+    token = CancelToken()
+    jobs.process_job(lambda _message: None, token)
+
+    assert seen["token"] is token
