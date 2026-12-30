@@ -390,4 +390,15 @@ that prompts will hang until it times out. This environment sets `PAGER=less`, s
   exactly how B's frames reached A's stack (issue #35). The predicate is also used by the disk
   estimate in `plan.py`, so the pipeline and the estimate share one definition
   (`tests/unit/test_app.py::TestGetSessionImages`, `tests/unit/test_database.py::TestMatchesSessionTarget`).
+- **A user folder Starbash cannot create must say so, not raise a bare `OSError`.** Every
+  `paths.get_user_*_dir()` now goes through `paths._ensure_dir()`, which re-raises
+  `FilesystemUnavailableError` naming the folder ("The filesystem became unavailable while
+  creating the cache folder `/x`. Check that the drive is connected…"). That is what a GUI
+  click, a CLI run and a background job all surface (issue #36:
+  `disk_warning()`'s `get_user_cache_dir()` used to kill the *Run* button silently).
+- **A GUI click must never die silently.** PySide sends an exception escaping a slot to a
+  console a GUI user does not have, so the page simply does nothing. `Worker.run` only covers
+  a *job*; the Processing page's pre-run work is guarded in the slot and reported with
+  `Page.show_error()` + the caption (and logged with its traceback) — see
+  `tests/unit/test_gui.py::test_a_failed_pre_run_check_is_reported_not_silently_ignored`.
 - Rich markup mode is on for the Typer app; SQLite row factory is `sqlite3.Row`.

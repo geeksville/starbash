@@ -173,6 +173,15 @@ Implementation and design plans live in `doc/plans/*.md` and are tracked in git.
   target is dropped); `get_session_images()` uses it and `plan.py`'s private
   `_is_session_frame()` (#37) is replaced by it, so the pipeline and the estimator share one
   definition. **Implemented 2026-12-30.**
+- `doc/plans/unreachable-cache.md` — issue #36: with `STARBASH_CACHE_DIR` on an unplugged
+  external drive, the GUI's *Run auto pipeline* did nothing and said nothing. `start_run`
+  calls `disk_warning()` → `paths.get_user_cache_dir()`, whose `os.makedirs` raised a bare
+  `OSError` straight out of the Qt slot (PySide printed it to a console a GUI user does not
+  have). Fix: `paths._ensure_dir()` wraps every `get_user_*_dir()` and re-raises
+  `FilesystemUnavailableError` naming the folder ("…while creating the cache folder /x. Check
+  that the drive is connected…"), and `ProcessingPage.start_run()` guards its pre-run work and
+  reports through `Page.show_error()` (plus the caption and a log line) instead of leaving the
+  click a silent no-op. **Implemented 2026-12-30.**
 
 
 

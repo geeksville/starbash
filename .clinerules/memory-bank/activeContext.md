@@ -1,5 +1,39 @@
 # Active Context
 
+## Current work focus — an unreachable cache folder made *Run* a silent no-op (issue #36, **fixed 2026-12-30**)
+
+Issue [#36](https://github.com/geeksville/starbash/issues/36): on Windows with `STARBASH_CACHE_DIR`
+on an external drive, clicking **Run auto pipeline** with the drive unplugged did nothing at all —
+no message, so the button looked broken (plugging the drive back in "fixed" it).
+
+- **Root cause.** `ProcessingPage.start_run()` asks `disk_warning(self.sb)` before starting a run,
+  which reaches `plan._disk_roots()` → `paths.get_user_cache_dir()`, whose
+  `os.makedirs(..., exist_ok=True)` raises when the folder cannot be created (the drive letter is
+  gone, the path is a dangling symlink, the parent is a file). **Nothing caught it**: the exception
+  escaped the Qt slot, PySide printed it to a console a GUI user does not have, and the page never
+  changed. `Processing._publish_disk_warning()` wraps the same call in `try/except`, which is why
+  only the button was affected.
+- **Fix.** Two parts, because a bare `OSError` is a useless message *and* a run genuinely cannot work
+  without its cache (so "skip the disk check and carry on" is not enough — the issue says so too):
+  `paths._ensure_dir()` — one shared helper behind all four `get_user_*_dir()` getters — re-raises
+  `FilesystemUnavailableError` naming the folder: *"The filesystem became unavailable while creating
+  the cache folder `/x`. Check that the drive is connected (and it is not out of space), then
+  retry."* The CLI already surfaces that through its `NonSoftwareError` handling and a GUI job through
+  `Worker.run` → the page caption. And `start_run()`'s pre-run work is now guarded: the reason is
+  logged with its traceback, shown with `Page.show_error()` (the convention `start_job` already uses)
+  plus the caption, and the run is **not** started.
+- **Rejected.** Making only `disk_warning()` swallow the error: it would hide a real "your cache is
+  unreachable" from the user, and the run would then fail later with the same message it could have
+  shown immediately.
+- **Tests.** New `tests/unit/test_paths.py` — parametrised over all four getters, asserting the error
+  names the folder and says to check the drive (pre-fix a bare `NotADirectoryError` escaped); and
+  `tests/unit/test_gui.py::test_a_failed_pre_run_check_is_reported_not_silently_ignored` — the click
+  reports the reason and starts nothing (pre-fix the exception escaped the slot: the reported silent
+  no-op). `just lint` clean (0 basedpyright errors); full suite **1747 passed, 1 skipped**.
+- **Not done.** The page still only explains *after* the click; it does not proactively warn on
+  `refresh()` that the cache folder is unreachable (the way it shows a low-disk warning).
+
+
 ## Current work focus — a session only holds its own target's frames (issue #35, **fixed 2026-12-30**)
 
 Issue [#35](https://github.com/geeksville/starbash/issues/35): one night indexed as A×5, B×4, A×5
