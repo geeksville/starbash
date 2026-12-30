@@ -41,7 +41,7 @@ from starbash.database import (
 )
 from starbash.dwarf3 import extend_dwarf3_headers
 from starbash.exception import NonSoftwareError, UserHandledError, raise_missing_repo
-from starbash.fits import read_fits_header
+from starbash.fits import is_processed_frame, read_fits_header
 from starbash.linux import linux_init
 from starbash.os import make_output_encoding_safe, symlink_or_copy
 from starbash.paths import get_user_cache_dir, get_user_config_dir, get_user_config_path
@@ -690,20 +690,18 @@ class Starbash:
         # We no lognger filter by target(object) because it might not be set anyways
         filtered_images = []
         for img in images:
-            # "HISTORY" nodes are added by processing tools (Siril etc...), we never want to accidentally read those images
-            has_history = img.get("HISTORY")
-
-            # images that were stacked seem to always have a STACKCNT header set (in the case of Siril)
-            # or a NAXIS of >2 (because presumably the dwarflab tools view the third dimension as time)
-            is_stacked = img.get("STACKCNT") or img.get("NAXIS", 0) > 2
-
             if (
                 img.get(Database.FILTER_KEY) == session[get_column_name(Database.FILTER_KEY)]
                 # and img.get(Database.OBJECT_KEY)
                 # == session[get_column_name(Database.OBJECT_KEY)]
                 and img.get(Database.TELESCOP_KEY)
                 == session[get_column_name(Database.TELESCOP_KEY)]
-                and (processed_ok or (not has_history and not is_stacked))
+                # "HISTORY" cards and STACKCNT are added by processing tools (Siril
+                # etc...), and a cube (NAXIS > 2) is how some tooling records time as
+                # a third axis; we never want to accidentally read any of those back
+                # in as light frames.  One shared predicate - the disk estimate uses
+                # it too (issue #37).
+                and (processed_ok or not is_processed_frame(img))
             ):
                 filtered_images.append(img)
 

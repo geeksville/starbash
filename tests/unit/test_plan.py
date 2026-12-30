@@ -25,6 +25,7 @@ def _fits(
     target: str,
     filter_name: str = "Ha",
     planes: int | None = None,
+    telescope: str = "rig-one",
 ) -> None:
     """Write one tiny FITS frame into ``repo_dir`` (``planes`` = an RGB cube)."""
     import numpy as np
@@ -36,7 +37,7 @@ def _fits(
     hdu.header["IMAGETYP"] = imagetyp
     hdu.header["FILTER"] = filter_name
     hdu.header["OBJECT"] = target
-    hdu.header["TELESCOP"] = "rig-one"
+    hdu.header["TELESCOP"] = telescope
     hdu.header["EXPTIME"] = 120.0
     astropy_fits.HDUList([hdu]).writeto(repo_dir / name, overwrite=True)
 
@@ -156,29 +157,53 @@ class TestEstimateRunBytes:
             assert four == 2 * two
             assert both == two + four
 
-    def test_a_color_frame_costs_more_than_a_mono_one(self, setup_test_environment, mock_analytics):
-        """Size comes from the stored NAXIS/BITPIX headers, so planes count."""
+    def test_a_processed_cube_does_not_size_a_session(self, setup_test_environment, mock_analytics):
+        """A cube is a processed product, so it is not a frame the run will stack.
+
+        The pipeline already skips ``NAXIS`` > 2 frames as light inputs (Siril's
+        stacks are RGB cubes; DwarfLab tooling records time as a third axis), so the
+        estimate must skip them too, or a finished file inflates the run (issue #37).
+        Plane *counting* is covered by :class:`TestFrameBytes`.
+        """
         tmp_path = setup_test_environment["tmp_path"]
         mono_dir = tmp_path / "mono"
         mono_dir.mkdir()
         _fits(mono_dir, "light0.fit", imagetyp="Light", target="Mono")
 
-        rgb_dir = tmp_path / "rgb"
-        rgb_dir.mkdir()
-        _fits(rgb_dir, "light0.fit", imagetyp="Light", target="Rgb", planes=3)
+        cube_dir = tmp_path / "cube"
+        cube_dir.mkdir()
+        _fits(cube_dir, "light0.fit", imagetyp="Light", target="Cube", planes=3)
 
         with Starbash() as app:
             app.add_local_repo(str(mono_dir))
-            app.add_local_repo(str(rgb_dir))
+            app.add_local_repo(str(cube_dir))
 
-            # Same frame count and dimensions, so the only difference is the planes.
             app.selection.set_targets(["mono"])
             mono = estimate_run_bytes(app)
-            app.selection.set_targets(["rgb"])
-            rgb = estimate_run_bytes(app)
+            app.selection.set_targets(["cube"])
+            cube = estimate_run_bytes(app)
 
             assert mono > 0
-            assert rgb == 3 * mono
+            # Nothing raw to size the session from, so there is no work to size.
+            assert cube == 0
+
+
+class TestFrameBytes:
+    """The per-frame size formula, from the stored NAXIS/BITPIX headers."""
+
+    def test_planes_multiply_the_frame_size(self) -> None:
+        from starbash.plan import _frame_bytes
+
+        mono = _frame_bytes({"NAXIS1": 100, "NAXIS2": 50, "BITPIX": 16})
+        rgb = _frame_bytes({"NAXIS1": 100, "NAXIS2": 50, "BITPIX": 16, "NAXIS3": 3})
+
+        assert mono > 0
+        assert rgb == 3 * mono
+
+    def test_missing_dimensions_size_nothing(self) -> None:
+        from starbash.plan import _frame_bytes
+
+        assert _frame_bytes({"BITPIX": 16}) == 0
 
 
 class TestDiskSpace:
@@ -314,6 +339,124 @@ class TestPlanTarget:
             assert after["m42"]["label"] == "m42 (not yet processed)"
             # ... but it now has a directory, so its options are readable.
             assert after["m42"]["path"] == plan_target(app, "m42").path
+
+
+#: A gigabyte, for the issue-#37 disk-space arithmetic.
+_GB = 1024**3
+
+
+def _fake_disk_usage(
+    monkeypatch: pytest.MonkeyPatch, free_by_text: dict[str, int], default: int = 10**12
+) -> None:
+    """Make ``shutil.disk_usage`` report per-directory free space (issue #37).
+
+    The volumes are told apart by a substring of their path, so a test can put the
+    cache and an output repo on drives with different free space.
+    """
+    import types
+
+    import starbash.plan as plan_module
+
+    def fake(path: object) -> object:
+        for needle, free in free_by_text.items():
+            if needle in str(path):
+                return types.SimpleNamespace(free=free)
+        return types.SimpleNamespace(free=default)
+
+    monkeypatch.setattr(plan_module.shutil, "disk_usage", fake)
+
+
+class TestDiskSpacePerVolume:
+    """Issue #37: each volume is compared with the bytes that actually land on it."""
+
+    def _add_processed_repo(self, app: Starbash, tmp_path: Path) -> Path:
+        output = tmp_path / "processed"
+        output.mkdir(exist_ok=True)
+        app.add_local_repo(str(output), repo_type="processed")
+        return output
+
+    def test_a_short_cache_is_checked_against_the_whole_estimate(
+        self, setup_test_environment, mock_analytics, monkeypatch
+    ):
+        """The work cache holds the whole working set, so that is what it needs."""
+        from starbash.paths import get_user_cache_dir
+
+        with Starbash() as app:
+            self._add_processed_repo(app, setup_test_environment["tmp_path"])
+            # A roomy output drive, but only 10 GB free where the work happens.
+            _fake_disk_usage(monkeypatch, {"processed": 1000 * _GB}, default=10 * _GB)
+
+            estimate = check_disk_space(app, needed_bytes=44 * _GB)
+
+            assert estimate is not None
+            assert estimate.path == get_user_cache_dir()
+            assert estimate.needed_bytes == 44 * _GB
+            assert estimate.short is True
+
+    def test_an_output_drive_is_only_charged_the_finished_products(
+        self, setup_test_environment, mock_analytics, monkeypatch
+    ):
+        """The issue's layout: 156 GB free on the cache drive, 41.9 GB on the output
+        drive, a 44.7 GB run -- and *no* warning, because only the products (a small
+        fraction of the working set) land on the output drive."""
+        import starbash.plan as plan_module
+
+        with Starbash() as app:
+            output = self._add_processed_repo(app, setup_test_environment["tmp_path"])
+            monkeypatch.setattr(
+                plan_module, "estimate_run_bytes", lambda sb, sessions=None: int(44.7 * _GB)
+            )
+            _fake_disk_usage(monkeypatch, {"processed": int(41.9 * _GB)}, default=156 * _GB)
+
+            assert disk_warning(app) is None
+
+            # And the estimate still sees the drive, just at its own, smaller need.
+            estimate = check_disk_space(app, needed_bytes=int(44.7 * _GB))
+            assert estimate is not None
+            assert estimate.path == output
+            assert estimate.needed_bytes < int(44.7 * _GB)
+            assert estimate.short is False
+
+
+class TestEstimateRunBytesSizesRawFrames:
+    """Issue #37: a finished file in the light folder must not size the session."""
+
+    def test_a_processed_reference_does_not_inflate_the_estimate(
+        self, setup_test_environment, mock_analytics
+    ):
+        tmp_path = setup_test_environment["tmp_path"]
+        # The session's representative is the first frame indexed, so make that a
+        # processed 32-bit RGB cube -- a finished product sitting in a light folder.
+        finished = tmp_path / "with-finished"
+        finished.mkdir()
+        _fits(finished, "finished.fit", imagetyp="Light", target="M42", planes=3)
+
+        # The raw sub-frames that join the same session, and that a run would stack.
+        raw = tmp_path / "with-finished-raw"
+        raw.mkdir()
+        _fits(raw, "light0.fit", imagetyp="Light", target="M42")
+        _fits(raw, "light1.fit", imagetyp="Light", target="M42")
+
+        # The same two raw frames on their own rig: a separate, all-raw session.
+        control = tmp_path / "control"
+        control.mkdir()
+        _fits(control, "light0.fit", imagetyp="Light", target="NGC7000", telescope="rig-two")
+        _fits(control, "light1.fit", imagetyp="Light", target="NGC7000", telescope="rig-two")
+
+        with Starbash() as app:
+            app.add_local_repo(str(finished))
+            app.add_local_repo(str(raw))
+            app.add_local_repo(str(control))
+
+            app.selection.set_targets(["m42"])
+            mixed = estimate_run_bytes(app)
+            app.selection.set_targets(["ngc7000"])
+            reference = estimate_run_bytes(app)
+
+            assert mixed > 0
+            # Sized from its two raw frames, not from the finished cube: the finished
+            # file contributes nothing.
+            assert mixed == reference
 
 
 if __name__ == "__main__":  # pragma: no cover
