@@ -180,7 +180,9 @@ Implementation and design plans live in `doc/plans/*.md` and are tracked in git.
   `Starbash.add_local_repo`, `Starbash.remove_repo_ref` and `Selection._save`. The durable fix —
   updating `_as_read` inside `write_config()` — is prepared in the `toml-repo` submodule for release
   0.1.9 (with its own regression test); bumping the pin and dropping this workaround is a follow-up.
-  **Implemented 2026-12-30.**
+  **Implemented 2026-12-30.** *Follow-up done 2026-12-30:* 0.1.9 is released and pinned, so
+  `write_config_fully()` is deleted and the three sites call `repo.write_config()`; with 0.1.8's
+  behaviour restored the guard test fails again (`['ngc7000'] == ['m42']`).
 - `doc/plans/session-frame-target.md` — issue #35: one night shot A, then B, then A gave session
   A ten frames but handed the pipeline **fourteen** (all of B's), because
   `Starbash.get_session_images()` selected by the session's `start`/`end` range (which

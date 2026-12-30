@@ -34,6 +34,17 @@ three write sites use it — `Starbash.add_local_repo`, `Starbash.remove_repo_re
 `Selection._save` — so every persisted-config path benefits. Once toml-repo 0.1.9 is released
 and pinned this call is a harmless no-op, and the follow-up *removes* it.
 
+## Follow-up: the workaround is gone (2026-12-30)
+
+toml-repo **0.1.9** shipped the upstream fix, the pin moved, and `write_config_fully()` was deleted:
+`Starbash.add_local_repo`, `Starbash.remove_repo_ref` and `Selection._save` call
+`repo.write_config()` directly again.
+
+Verified that the guard still bites *without* the library fix: with 0.1.8's behaviour restored (a
+throwaway pytest plugin that puts the stale `_as_read` back after each write),
+`tests/unit/test_selection.py::TestTheConfigFileMatchesMemory` fails with
+`assert ['ngc7000'] == ['m42']` — B left on disk, exactly issue #34.
+
 Rejected: `Repo` exposes no public "reload"/"forget the cache" API, and writing the config
 ourselves (bypassing `write_config`) would duplicate toml-repo's own path resolution and
 parent-directory handling — a maintenance hazard for a one-line upstream bug.

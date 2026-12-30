@@ -4323,14 +4323,14 @@ testing = ["datasets", "numpy", "pytest", "pytest-asyncio", "requests", "ruff", 
 
 [[package]]
 name = "toml-repo"
-version = "0.1.8"
+version = "0.1.9"
 description = "A TOML-based repository manager with precedence-based configuration merging, imports, and multi-scheme URL support."
 optional = false
 python-versions = ">=3.12"
 groups = ["main"]
 files = [
-    {file = "toml_repo-0.1.8-py3-none-any.whl", hash = "sha256:7bde74edd5b4bc7d7a52342a008f4c1a317ad476d61530819d935b9f954afa06"},
-    {file = "toml_repo-0.1.8.tar.gz", hash = "sha256:d3d8445e0602af45f00781bec17e361a5a2d87e156f47e9b083ff097216af746"},
+    {file = "toml_repo-0.1.9-py3-none-any.whl", hash = "sha256:3b070e62577851410cc19a7c113be741f7374a42b88a7778aabe98551e5ccb7b"},
+    {file = "toml_repo-0.1.9.tar.gz", hash = "sha256:2dd596efefbc5b334d6d3581230137a0846a6034ef08d9f218cd5b037bc3f2c0"},
 ]
 
 [package.dependencies]

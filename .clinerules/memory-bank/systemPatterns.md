@@ -38,7 +38,7 @@ Starbash is a Typer-based CLI that glues together four subsystems:
 
 ## Component relationships
 
-- `Starbash` owns `RepoManager`, `Database` (lazy), `Selection`, analytics. The user's config `Repo` is written only through `starbash.toml.write_config_fully()`: toml-repo's own `write_config()` skips a write whose text matches what it last *read*, so A → B → A left B on disk and the GUI's run (a separate `Starbash` reading the file) processed the wrong target (issue #34).
+- `Starbash` owns `RepoManager`, `Database` (lazy), `Selection`, analytics. The user's config `Repo` is persisted with a plain `Repo.write_config()`: toml-repo **0.1.9** refreshes the read-cache it compares against to skip an unchanged write, so A → B → A really persists the second A. Before 0.1.9 it did not — the GUI page's `Starbash` wrote A while a run's separate instance read B — so starbash re-synced that cache by hand (`write_config_fully`), which the 0.1.9 pin made redundant and removed (issue #34, guarded by `tests/unit/test_selection.py::TestTheConfigFileMatchesMemory`).
 - `Processing(ProcessingLike)` uses `Starbash` + `StarbashDoit`; creates one `ProcessedTarget` per target and per master.
 - `ProcessedTarget` holds a `Repo` wrapper for `main.toml`, plus `about_config`/`sessions_config` for split metadata files, and a `ParameterStore` of user overrides.
 - Stage → Tool via `tools` registry (`init_tools(prefs)` in `app.py`).

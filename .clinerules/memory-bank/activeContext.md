@@ -97,7 +97,11 @@ A already selected, clicking B on *Targets* and then A again left the page sayin
 - **Note for future test authors.** toml-repo *discards* a directory config with no `[repo]` table (it returns
   the default instead), so a `Repo` over a fixture's empty `starbash.toml` loads as "no config at all" — write a
   `[repo]` table when a test needs a config to survive a reload.
-- **Not done.** The `write_config_fully` workaround is deliberately temporary (removed with the pin bump).
+- **Follow-up done (2026-12-30).** toml-repo **0.1.9** shipped the durable fix and the pin moved, so
+  `write_config_fully()` is **gone**: the three call sites use `repo.write_config()` again. The guard
+  still bites without the library fix — with 0.1.8's behaviour restored (a throwaway pytest plugin
+  that puts the stale `_as_read` back after each write), `TestTheConfigFileMatchesMemory` fails with
+  `assert ['ngc7000'] == ['m42']`, i.e. B left on disk.
 
 
 ## Current work focus — a space in the output folder moved the outputs (issue #33, **fixed 2026-12-30**)

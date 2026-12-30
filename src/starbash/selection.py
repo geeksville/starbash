@@ -11,7 +11,6 @@ if TYPE_CHECKING:
 from toml_repo import Repo
 
 from starbash.aliases import normalize_target_name
-from starbash.toml import write_config_fully
 
 __all__ = [
     "Selection",
@@ -159,7 +158,7 @@ class Selection:
             self.user_repo.set("selection.telescopes", self.telescopes)
 
             # Write the updated config to disk
-            write_config_fully(self.user_repo)
+            self.user_repo.write_config()
             logging.debug(f"Saved selection state to {self.user_repo.url}")
         except Exception as e:
             logging.error(f"Failed to save selection state: {e}")
