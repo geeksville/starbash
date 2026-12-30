@@ -157,6 +157,9 @@ class SirilTool(ExternalTool):
 
         # The `-s -` arguments tell Siril to run in script mode and read commands from stdin.
         # It seems like the -d command may also be required when siril is in a flatpak
-        cmd = f"{siril_command} -d {temp_dir} -s -"
+        # Quote the directory: it is a *cache* path, and tool_run runs this line through a
+        # shell, so a space above it (e.g. a Windows username) would split the argument
+        # and the run would die before the script even started (issue #33).
+        cmd = f"{siril_command} -d {quote_executable(temp_dir)} -s -"
 
         tool_run(cmd, temp_dir, script_content, timeout=self.timeout, log_out=log_out)

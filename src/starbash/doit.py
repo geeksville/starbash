@@ -59,7 +59,7 @@ class FileInfo:
 
     base: str | None = None  # The directory name component of the path
     full: Path | None = (
-        None  # The full filepath without spaces - because Siril doesn't like that, might contain wildcards
+        None  # The full filepath; may contain wildcards, no spaces in the generated part
     )
     relative: str | None = None  # the relative path within the repository
     repo: Repo | None = None  # The repo this file is within
