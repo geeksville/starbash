@@ -21,6 +21,7 @@ import starbash
 from starbash import InputDef, Metadata, OutputDef, RequireDef, StageDict, events
 from starbash.aliases import get_aliases, normalize_target_name
 from starbash.app import Starbash
+from starbash.cancel import CancelToken, job_cancelled_cause
 from starbash.database import (
     Database,
     ImageRow,
@@ -277,8 +278,19 @@ class Processing(ProcessingLike):
     #: The seed task's payload for the current import run (set by run_import).
     _import_seed: dict[str, Any] | None = None
 
-    def __init__(self, sb: Starbash) -> None:
+    def __init__(self, sb: Starbash, cancel_token: CancelToken | None = None) -> None:
+        """Wire up a processing run.
+
+        Args:
+            sb: The application context to process through.
+            cancel_token: When a front end wants to be able to *stop* this run it passes a
+                token: the core then checks it before every doit task and kills the tool
+                that is running if it is triggered (issue #28).  ``None`` (what the CLI
+                passes) means the run is never cancelled cooperatively.
+        """
         self.sb: Starbash = sb
+        #: Checked before each task (the doit reporter hook) and by a running tool.
+        self.cancel_token: CancelToken | None = cancel_token
         self.context: dict[str, Any] = {}
 
         self.sessions: list[SessionRow] = []  # The list of sessions we are currently processing
@@ -333,6 +345,10 @@ class Processing(ProcessingLike):
 
         # Context is preserved through all stages, so each stage can add new symbols to it for use by later stages
         self.context = {}
+
+        # A tool reads the cancel token from the context, so an external process that is
+        # running when the user hits *Cancel* can be killed (issue #28).
+        self.context["cancel_token"] = self.cancel_token
 
         # Update the context with runtime values.
         runtime_context = {}
@@ -1145,6 +1161,12 @@ class Processing(ProcessingLike):
         # stages claim the same output file.
         if result_code != 0 and result_code != 1:
             cause = getattr(self.doit, "last_error", None)
+            # The user's *Cancel* reaches us as a JobCancelled raised in the task reporter,
+            # which doit swallowed and reported as exit code 3.  Re-raise it so every front
+            # end shows a user's decision as "Cancelled." rather than a crash (issue #28).
+            cancelled = job_cancelled_cause(cause)
+            if cancelled is not None:
+                raise cancelled
             # A full (or vanished) disk reaches us here as doit's SQLite dependency
             # DB failing to write: doit reports exit code 3 and all we get back is a
             # bare "disk I/O error".  That is not a software bug, so say what the

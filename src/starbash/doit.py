@@ -741,6 +741,15 @@ class MyReporter(ConsoleReporter):
         """Called just before running a task"""
         # self.outstream.write("MyReporter --> %s\n" % task.title())
 
+        # A front end's *Cancel* button stops the run here: this is doit's "about to run a
+        # task" hook, so the next task never starts (issue #28).  The token used to be
+        # checked only *before* the whole run, which made Cancel a no-op once processing
+        # had begun.  Best-effort about finding it: a standalone doit run has none.
+        processing = (task.meta or {}).get("processing") or self.processing
+        token = getattr(processing, "cancel_token", None)
+        if token is not None:
+            token.raise_if_cancelled()
+
         # Update the target's live run state (best-effort; never break a run).
         pt = (task.meta or {}).get("processed_target")
         run_plain: dict[str, Any] | None = None

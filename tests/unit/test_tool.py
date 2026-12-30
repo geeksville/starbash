@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, call, patch
 import pytest
 
 from starbash import events
+from starbash.cancel import CancelToken
 from starbash.tool import (
     GraxpertBuiltinTool,
     GraxpertExternalTool,
@@ -505,19 +506,28 @@ class TestSirilTool:
         with ``FITS error: failed to create new file (already exists?)`` when
         another worker's write lands mid-script (Windows CI, sho palette).
         """
-        captured: dict[str, str] = {}
+        captured: dict[str, Any] = {}
+        token = CancelToken()
 
-        def fake_run(cmd, cwd, script, timeout, log_out):
+        def fake_run(cmd, cwd, script, timeout, log_out, cancel=None):
             captured["script"] = script
+            captured["cancel"] = cancel
 
         monkeypatch.setattr(siril, "tool_run", fake_run)
         monkeypatch.setattr(siril, "link_or_copy_to_dir", lambda files, dest: None)
         tool = SirilTool()
         monkeypatch.setattr(type(tool), "executable_path", property(lambda self: "siril"))
 
-        tool._run(str(tmp_path), "stack frames -out={output}", {"output": "master.fit"})
+        tool._run(
+            str(tmp_path),
+            "stack frames -out={output}",
+            {"output": "master.fit", "cancel_token": token},
+        )
 
         assert "setext" not in captured["script"]
+        # A run's cancel token travels with the stage context into the tool, which is what lets
+        # a *Cancel* click kill a recipe that is already running (issue #28).
+        assert captured["cancel"] is token
 
 
 def test_external_tool_uses_an_absolute_executable_path(tmp_path):
@@ -783,6 +793,34 @@ class TestToolRun:
             tool_run("echo hello", temp_dir)
             # If we get here without exception, the command succeeded
 
+    def test_a_cancelled_tool_is_killed_and_reported_as_cancelled(self):
+        """*Cancel* must end a tool that is already running (issue #28).
+
+        Nothing used to kill the child process, so a *Cancel* click during a long recipe
+        left the run going until the tool finished on its own (or the user killed
+        Starbash).  An already-cancelled token must kill the child and raise
+        ``JobCancelled`` -- which every front end shows as "Cancelled.", never a failure --
+        in a fraction of a second, not after the tool's own timeout.
+        """
+        import sys
+        import time
+
+        from starbash.cancel import CancelToken, JobCancelled
+
+        token = CancelToken()
+        token.cancel()
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            started = time.monotonic()
+            with pytest.raises(JobCancelled):
+                tool_run_streaming(
+                    f'{sys.executable} -c "import time; time.sleep(30)"',
+                    temp_dir,
+                    cancel=token,
+                )
+            # Killed on the first poll, not after the 30 second sleep.
+            assert time.monotonic() - started < 10
+
     @pytest.mark.skipif(
         os.name == "nt", reason="Shell quoting with spaces not supported on Windows cmd.exe"
     )
@@ -1024,7 +1062,9 @@ class TestRCAstroTool:
         """RCAstroTool.run should build the full rc-astro command and stream output."""
         captured: dict[str, str] = {}
 
-        def fake_stream(cmd, cwd, on_line, timeout=None, log_out=None, stdout_mime=None):
+        def fake_stream(
+            cmd, cwd, on_line, timeout=None, log_out=None, stdout_mime=None, cancel=None
+        ):
             captured["cmd"] = cmd
             # Handler must tolerate progress, status and non-json lines
             on_line('{"event":"progress","done":100.0,"eta":0.0}')

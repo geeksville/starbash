@@ -116,6 +116,18 @@ Implementation and design plans live in `doc/plans/*.md` and are tracked in git.
   its own earlier output (issue #26). Fix: skip the `recipe`/`std-recipe`/
   `preferences` repo kinds and never index a frame under the cache dir.
   **Implemented 2026-12-24.**
+- `doc/plans/run-cancel.md` — issue #28: the GUI's **Cancel** did nothing once processing had
+  started (`process_job` checked its token only *before* `run_all_stages()`, and no core code
+  checked one at all), and nothing killed a tool that was already running. Fix:
+  `CancelToken`/`JobCancelled` moved into a Qt-free `src/starbash/cancel.py`, `Processing`
+  carries the token and publishes it in the stage context, the doit reporter checks it before
+  every task, `tool_run_streaming(cancel=…)` kills the running child through
+  `kill_process_tree()` — the whole tree, because `shell=True` makes the tool a grandchild of
+  the shell, which also repairs the timeout path — and `_run_jobs` re-raises the
+  `JobCancelled` doit swallows behind exit code 3, so the GUI says "Cancelled." instead of
+  reporting a crash. The issue's other half — a *forced* kill still losing finished steps
+  (doit's `dbm` backend writes only in `Dump()`, which closes the handle) — was deliberately
+  left out. **Implemented 2026-12-30.**
 - `doc/plans/ui-fixes-plan.md` — my assessment of the three GUI suggestions in
   issue #27 (options before a target's first run; show what is about to run; a
   pre-run disk-space check), plus the cross-cutting work any of them needs: a core

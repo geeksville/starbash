@@ -37,6 +37,7 @@ def _run_bxt(
         timeout: float | None = None,
         log_out: Any = None,
         stdout_mime: str | None = None,
+        cancel: Any = None,
     ) -> None:
         calls.append(cmd)
         # posix=False keeps backslashes intact, so Windows paths (``C:\\...``)

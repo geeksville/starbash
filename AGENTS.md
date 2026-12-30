@@ -241,6 +241,17 @@ never imports Qt (every Qt import is lazy), so CLI start-up is unaffected.
   to the GUI thread. Every long operation runs in a worker that builds its **own**
   `Starbash` (hence its own SQLite connection) and reports through the event bus.
   Never use one SQLite connection from two threads.
+- **Cancellation is real, and it belongs to the core — not to Qt.** `CancelToken`/`JobCancelled`
+  live in `src/starbash/cancel.py` (a Qt-free core module; `ui/qt/workers.py` re-exports them, so
+  the CLI can never load Qt through them). A front end hands a token to
+  `Processing(sb, cancel_token=…)`; the core checks it *before every doit task*
+  (`MyReporter.execute_task`) and publishes it as `context["cancel_token"]`, where
+  `tool_run_streaming(cancel=…)` uses it to kill a recipe that is already running and raise
+  `JobCancelled`. `_run_jobs` re-raises that exception (doit hides it behind exit code 3), so
+  `Worker.run` reports "Cancelled." — a user's decision, never a failure, never a Sentry report.
+  Kill the whole process **tree**, not `process.pid`: with `shell=True` the tool is a grandchild of
+  the shell (`kill_process_tree()`). A new front end gets all of this by passing a token and nothing
+  else. See `doc/plans/run-cancel.md`.
 - **`run_async` rules (important)**: anything slow — including image decoding, which
   is why `ImageViewer.show_file()` is asynchronous — goes through
   `workers.run_async()`. Two invariants make it safe:

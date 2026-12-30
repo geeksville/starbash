@@ -78,7 +78,7 @@ The GUI is a **thin presentation layer over the existing core**. Core modules st
 - **GUI thread**: only widgets/models. Never run tool subprocesses, reindexing, or `Processing` here.
 - **Worker objects** (`QObject` moved to a `QThread`, or `QRunnable` + `QThreadPool`): own their **own** `Starbash` context and **own SQLite connection** (SQLite connections are not safe to share across threads). They push **plain `dict`/dataclass payloads** back via signals — never `sqlite3.Row` or live `Repo` objects.
 - **Browsing** (Sessions/Targets/Repos/Dashboard): short queries run on a dedicated read worker; results cached in Qt models. A second `Starbash` opened read-mostly is fine against the same SQLite file.
-- **Cancellation**: cooperative — a `cancel_token` checked between tasks (doit reporter hook + tool loop). The CLI stays synchronous.
+- **Cancellation**: cooperative — a `cancel_token` checked between tasks (doit reporter hook + tool loop). The CLI stays synchronous. *Implemented (`run-cancel.md`): the reporter checks it before every task, and `tool_run_streaming` kills a recipe that is already running.*
 
 ### 4.3 Live progress/log events (the one core change)
 Today progress goes to Rich (`Processing.progress`, `MyReporter`, `tool_run_streaming` -> `ToolLiveDisplay`). Add a tiny, dependency-free **event bus** `src/starbash/events.py`:
@@ -539,7 +539,7 @@ the GUI.
 3. **SQLite across threads** — one connection per thread; worker owns the processing `Starbash`, GUI owns a read connection. Confirm WAL/journal behavior under concurrent read (worker writes frame metrics while GUI browses).
 4. **FITS rendering cost** — large stacks are slow to decode; render on the worker and cache downsampled previews; never block the GUI thread.
 5. **Packaging weight / pipx** — Qt is heavy. *Resolved:* PySide6 is a normal dependency (the GUI is first-class; "optional" only means users may keep using the CLI), so no extra is needed and there is no "GUI not installed" state to design for. Some users may still lack system Qt libs on Linux (bundled wheels usually cover this).
-6. **Cancellation semantics** — doit subprocesses need the cancel token to actually kill children (`tool_run_streaming` already has a timeout/kill path to reuse).
+6. **Cancellation semantics** — doit subprocesses need the cancel token to actually kill children (`tool_run_streaming` already has a timeout/kill path to reuse). *Done (issue #28, `run-cancel.md`): the token pauses the run before the next task, and the running tool is killed by process group.*
 7. **Publish/App-install interactivity** — depends on the callback refactor (section 4.4); if we skip it, publishing stays terminal-only initially.
 8. **Scope** — full coverage is large. The plan is deliberately phased so Phases 0-4 already deliver the headline value ("pick target, run, watch, see result"), with the rest incremental.
 
@@ -582,8 +582,9 @@ than an `ImportError` traceback.
 - Preview decoding (FITS and raster) runs on a worker thread with a `BusyIndicator`
   arc over the image pane (§9.4 is partly addressed); downsampled preview caching is
   still not implemented, so each selection re-decodes the file.
-- Cancellation is cooperative at phase boundaries; in-flight doit subprocesses are
-  not killed (§9.6). An in-flight preview decode is likewise not cancelled - its
+- Cancellation is cooperative *between* tasks, and a recipe that is already running is killed —
+  the whole process tree, since `shell=True` makes the tool a grandchild of the shell
+  (issue #28, `run-cancel.md`). An in-flight preview decode is still not cancelled - its
   result is discarded instead (see `_request` in `widgets/image_viewer.py`).
 - GUI tests run as part of the default suite (PySide6 is a normal dependency);
   deselect them with `poetry run pytest -m "not gui"`.

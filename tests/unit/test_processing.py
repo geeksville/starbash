@@ -1512,6 +1512,28 @@ class TestRunJobsReportsDoitError:
         # The real failure stays chained, so a bug report still has it.
         assert excinfo.value.__cause__ is cause
 
+    def test_a_cancelled_run_is_not_reported_as_a_doit_failure(self, monkeypatch):
+        """A user's *Cancel* must not look like a crash (issue #28).
+
+        ``JobCancelled`` raised in the task reporter leaves doit as the same swallowed exit
+        code 3 that a broken task graph produces, so it has to be recognised by its type and
+        re-raised: the GUI then reports "Cancelled." instead of "doit processing failed with
+        exit code 3", which reads like a Starbash bug and gets filed to Sentry as one.
+        """
+        from starbash.cancel import JobCancelled
+
+        monkeypatch.setattr("starbash.processing.to_tree", lambda tasks: "")
+        monkeypatch.setattr("starbash.processing.to_rich_string", lambda tree: tree)
+
+        cancelled = JobCancelled()
+        # doit keeps the reporter's exception on the loader, sometimes wrapped.
+        wrapper = RuntimeError("doit reported it this way")
+        wrapper.__cause__ = cancelled
+        proc = self._processing(3, wrapper)
+
+        with pytest.raises(JobCancelled):
+            proc._run_jobs()
+
     def test_an_unrelated_exit_code_3_stays_a_runtime_error(self, monkeypatch):
         """Only disk/IO failures get the friendly message (STARBASH-4F is a bug)."""
         monkeypatch.setattr("starbash.processing.to_tree", lambda tasks: "")
@@ -2085,3 +2107,32 @@ class TestGetPriorTasksWithRoles:
     def test_a_stage_without_after_returns_none(self):
         proc = self._processing(None, ["denoise_m20_s35"])
         assert proc._get_prior_tasks({"name": "crop", "inputs": []}) is None
+
+
+class TestContextCarriesTheCancelToken:
+    """A tool finds its run's cancel token in the stage context (issue #28).
+
+    The stages hand the context to the tool action, so putting the token there is what lets
+    an external process (Siril, GraXpert, rc-astro) be killed when the user cancels.
+    """
+
+    def test_init_context_publishes_the_token(self):
+        from starbash.app import Starbash
+        from starbash.cancel import CancelToken
+        from starbash.processing import Processing
+
+        token = CancelToken()
+        with Starbash() as sb, Processing(sb, token) as proc:
+            proc.init_context()
+
+            assert proc.context["cancel_token"] is token
+
+    def test_without_a_token_the_context_says_so(self):
+        """The CLI passes no token, so nothing ever interrupts its tools."""
+        from starbash.app import Starbash
+        from starbash.processing import Processing
+
+        with Starbash() as sb, Processing(sb) as proc:
+            proc.init_context()
+
+            assert proc.context["cancel_token"] is None

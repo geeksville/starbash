@@ -12,6 +12,7 @@ import textwrap
 from pathlib import Path
 from typing import Any
 
+from starbash.cancel import CancelToken
 from starbash.tool.base import (
     ExternalTool,
     ToolSeverity,
@@ -248,6 +249,7 @@ class RCAstroTool(ExternalTool):
         args: list[str],
         cwd: str,
         log_out: io.TextIOWrapper | None,
+        cancel: CancelToken | None = None,
     ) -> None:
         """Run one rc-astro command line, publishing JSON progress on the bus."""
         cmd = f"{quote_executable(self.executable_path)} " + " ".join(args)
@@ -289,6 +291,7 @@ class RCAstroTool(ExternalTool):
             timeout=self.timeout,
             log_out=log_out,
             stdout_mime="json",
+            cancel=cancel,
         )
 
     def _run(
@@ -331,8 +334,8 @@ class RCAstroTool(ExternalTool):
                         rewritten = [
                             a if a != output_path else str(scaled_output) for a in rewritten
                         ]
-                        self._stream(rewritten, cwd, log_out)
+                        self._stream(rewritten, cwd, log_out, cancel=context.get("cancel_token"))
                         _restore_scaled_output(scaled_output, Path(output_path), offset, scale)
                     return
 
-        self._stream(args, cwd, log_out)
+        self._stream(args, cwd, log_out, cancel=context.get("cancel_token"))
