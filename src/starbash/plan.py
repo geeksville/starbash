@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from starbash.aliases import normalize_target_name
-from starbash.database import Database, ImageRow, SessionRow, get_column_name
+from starbash.database import Database, SessionRow, get_column_name, matches_session_target
 from starbash.fits import is_processed_frame
 from starbash.paths import get_user_cache_dir
 
@@ -183,33 +183,15 @@ def _frame_bytes(metadata: Mapping[str, Any]) -> int:
     return width * height * (abs(bitpix) // 8) * planes
 
 
-def _is_session_frame(session: SessionRow, image: ImageRow) -> bool:
-    """True when ``image`` could be one of ``session``'s own frames.
-
-    :meth:`Starbash.get_session_images` matches one filter/telescope/night rather
-    than one target (a frame may carry no ``OBJECT`` at all), so it can also return
-    a same-night session of another target.  A frame with a *different* target never
-    joined this session (``Database.get_session`` compares ``object``), so it is not
-    this session's work (issue #37).
-    """
-    target = image.get(Database.OBJECT_KEY)
-    if not target:
-        return True
-    wanted = session.get(get_column_name(Database.OBJECT_KEY))
-    if not wanted:
-        return False
-    return normalize_target_name(str(target)) == normalize_target_name(str(wanted))
-
-
 def _raw_frames_bytes(sb: Starbash, session: SessionRow) -> tuple[int, int]:
     """``(bytes, frame count)`` of the raw sub-frames of ``session``.
 
     Uses the same frame selection a run uses (:meth:`Starbash.get_session_images`,
-    which drops processed/stacked files), so a finished product that happens to sit
-    in the same folder cannot inflate the estimate (issue #37).  Frames whose
-    headers are missing are left out of the count, so the caller's average covers
-    them.  Returns ``(0, 0)`` when the frames cannot be read at all - an estimate
-    must never break its caller.
+    which drops processed/stacked files *and* another target's same-night frames),
+    so a finished product - or a neighbouring target's frames - cannot inflate the
+    estimate (issues #35, #37).  Frames whose headers are missing are left out of
+    the count, so the caller's average covers them.  Returns ``(0, 0)`` when the
+    frames cannot be read at all - an estimate must never break its caller.
     """
     try:
         images = sb.get_session_images(session)
@@ -219,7 +201,7 @@ def _raw_frames_bytes(sb: Starbash, session: SessionRow) -> tuple[int, int]:
     total = 0
     counted = 0
     for image in images:
-        if not _is_session_frame(session, image):
+        if not matches_session_target(session, image):
             continue
         per_frame = _frame_bytes(image)
         if per_frame > 0:

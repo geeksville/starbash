@@ -726,6 +726,61 @@ class TestGetSessionImages:
             images = app.get_session_images(sessions[0])
             assert images == []
 
+    def test_an_ab_a_night_keeps_each_session_to_its_own_target(
+        self, setup_test_environment, mock_analytics
+    ):
+        """Issue #35: shooting A, then B, then A must not put B's frames in A's stack.
+
+        ``upsert_session()`` extends a session's ``end`` to its newest frame, so A's
+        session spans its first to its last frame — with B's four inside that range.
+        A frame that names a different target never joined that session
+        (``Database.get_session()`` compares ``object``), so the frame selection has
+        to say so too.
+        """
+        from astropy.io import fits as astropy_fits
+
+        repo_dir = setup_test_environment["tmp_path"] / "ab_night"
+        repo_dir.mkdir()
+        # One night, one filter, one rig: A 20:00-20:40, B 21:00-21:30, A 22:00-22:40.
+        night = (
+            ("M42", ["20:00", "20:10", "20:20", "20:30", "20:40"]),
+            ("NGC7000", ["21:00", "21:10", "21:20", "21:30"]),
+            ("M42", ["22:00", "22:10", "22:20", "22:30", "22:40"]),
+        )
+
+        with Starbash() as app:
+            index = 0
+            for target, times in night:
+                for time in times:
+                    hdu = astropy_fits.PrimaryHDU()
+                    hdu.header["DATE-OBS"] = f"2025-01-01T{time}:00"
+                    hdu.header["IMAGETYP"] = "Light"
+                    hdu.header["FILTER"] = "Ha"
+                    hdu.header["OBJECT"] = target
+                    hdu.header["TELESCOP"] = "rig-one"
+                    hdu.header["EXPTIME"] = 120.0
+                    astropy_fits.HDUList([hdu]).writeto(
+                        repo_dir / f"frame_{index:02d}.fit", overwrite=True
+                    )
+                    index += 1
+
+            app.add_local_repo(str(repo_dir))
+
+            sessions = {
+                session[get_column_name(Database.OBJECT_KEY)]: session
+                for session in app.db.search_session()
+            }
+            assert set(sessions) == {"m42", "ngc7000"}
+
+            m42 = app.get_session_images(sessions["m42"])
+            ngc7000 = app.get_session_images(sessions["ngc7000"])
+
+            # Before the fix A was handed all 14 frames - every one of B's included.
+            assert len(m42) == 10
+            assert {image["OBJECT"] for image in m42} == {"M42"}
+            assert len(ngc7000) == 4
+            assert {image["OBJECT"] for image in ngc7000} == {"NGC7000"}
+
 
 class TestRemoveRepoRef:
     """Tests for the remove_repo_ref method."""

@@ -164,6 +164,15 @@ Implementation and design plans live in `doc/plans/*.md` and are tracked in git.
   arguments in the recipes. Fix: the core rewrites only the *generated* part of the path, `tool/siril.py`
   quotes `-d <dir>`, and 8 recipe files in the `starbash-recipes` submodule quote their path arguments.
   **Implemented 2026-12-30** (submodule push + tag required, see the plan).
+- `doc/plans/session-frame-target.md` — issue #35: one night shot A, then B, then A gave session
+  A ten frames but handed the pipeline **fourteen** (all of B's), because
+  `Starbash.get_session_images()` selected by the session's `start`/`end` range (which
+  `upsert_session()` extends to the newest frame), filter and telescope while the target check
+  was commented out. Fix: `Database.matches_session_target(session, image)` encodes
+  `get_session()`'s own rule (a frame with no `OBJECT` is kept; a frame naming a different
+  target is dropped); `get_session_images()` uses it and `plan.py`'s private
+  `_is_session_frame()` (#37) is replaced by it, so the pipeline and the estimator share one
+  definition. **Implemented 2026-12-30.**
 
 
 

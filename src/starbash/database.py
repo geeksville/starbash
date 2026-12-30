@@ -23,6 +23,7 @@ __all__ = [
     "get_column_name",
     "metadata_to_instrument_id",
     "metadata_to_camera_id",
+    "matches_session_target",
 ]
 
 
@@ -67,6 +68,33 @@ def metadata_to_camera_id(metadata: dict[str, Any]) -> str | None:
         camera_id = normalize_target_name(camera_id)
 
     return camera_id
+
+
+def matches_session_target(session: dict[str, Any], image: dict[str, Any]) -> bool:
+    """True when ``image`` can belong to ``session`` as far as the target goes.
+
+    The rule :meth:`Database.get_session` uses when it decides whether a frame joins a
+    session, so the two cannot disagree:
+
+    * a frame that names **no** target is kept - no ``object`` clause is applied for such
+      a frame, so it may have joined any matching session;
+    * a frame that names a **different** target cannot have joined that session (the
+      comparison is on the normalised name), so it is not part of its work.
+
+    A frame selection that ignores this pulls another target's frames into a session when
+    the two were shot on the same night - an A/B/A night gives A a time range that spans
+    B's frames (issue #35).
+    """
+    target = image.get(Database.OBJECT_KEY)
+    if not target:
+        return True
+
+    wanted = session.get(get_column_name(Database.OBJECT_KEY))
+    if not wanted:
+        # The frame names a target, so a session without one is not its session.
+        return False
+
+    return normalize_target_name(str(target)) == normalize_target_name(str(wanted))
 
 
 @dataclass(frozen=True)

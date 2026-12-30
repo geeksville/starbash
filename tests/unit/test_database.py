@@ -3,7 +3,7 @@ from typing import Any
 
 import pytest
 
-from starbash.database import Database, RepoRemoval, get_column_name
+from starbash.database import Database, RepoRemoval, get_column_name, matches_session_target
 
 
 def test_database_images_table(tmp_path: Path):
@@ -459,3 +459,36 @@ def test_reset_repo_of_an_unknown_repo_changes_nothing(tmp_path: Path):
         # The indexed repo survived the attempt.
         assert db.len_table(Database.IMAGES_TABLE) == 1
         assert db.len_table(Database.SESSIONS_TABLE) == 1
+
+
+class TestMatchesSessionTarget:
+    """The target rule a session's frame selection uses (issue #35).
+
+    It mirrors ``Database.get_session()``, which compares ``object`` only for a frame
+    that names a target — so a target-less frame may join any matching session, while
+    a frame naming a different target never did.
+    """
+
+    @staticmethod
+    def _session(target: str | None) -> dict[str, Any]:
+        return {} if target is None else {get_column_name(Database.OBJECT_KEY): target}
+
+    @staticmethod
+    def _image(target: str | None) -> dict[str, Any]:
+        return {} if target is None else {Database.OBJECT_KEY: target}
+
+    def test_a_matching_target_is_kept(self):
+        assert matches_session_target(self._session("m42"), self._image("M42")) is True
+
+    def test_case_spacing_and_hyphens_are_normalised(self):
+        """``get_session()`` stores and compares the normalised name."""
+        assert matches_session_target(self._session("ngc7000"), self._image("NGC-7000")) is True
+
+    def test_a_different_target_is_dropped(self):
+        assert matches_session_target(self._session("m42"), self._image("NGC7000")) is False
+
+    def test_a_frame_with_no_target_is_kept(self):
+        assert matches_session_target(self._session("m42"), self._image(None)) is True
+
+    def test_a_frame_naming_a_target_is_not_in_a_target_less_session(self):
+        assert matches_session_target(self._session(None), self._image("M42")) is False
