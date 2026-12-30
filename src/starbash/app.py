@@ -38,6 +38,7 @@ from starbash.database import (
     SearchCondition,
     SessionRow,
     get_column_name,
+    matches_session_target,
 )
 from starbash.dwarf3 import extend_dwarf3_headers
 from starbash.exception import NonSoftwareError, UserHandledError, raise_missing_repo
@@ -687,15 +688,19 @@ class Starbash:
         # Single query with indexed date conditions
         images = self.db.search_image(conditions)
 
-        # We no lognger filter by target(object) because it might not be set anyways
+        # A frame that names a *different* target never joined this session, so it is not
+        # its work: on an A/B/A night A's time range spans B's frames, and without this
+        # check every consumer - the pipeline, the report's per-frame stats and the GUI's
+        # frames table - saw B's frames in A's stack (issue #35).  A frame with no OBJECT
+        # at all is still kept: get_session() applies no `object` clause for one, so it may
+        # legitimately have joined any matching session.
         filtered_images = []
         for img in images:
             if (
                 img.get(Database.FILTER_KEY) == session[get_column_name(Database.FILTER_KEY)]
-                # and img.get(Database.OBJECT_KEY)
-                # == session[get_column_name(Database.OBJECT_KEY)]
                 and img.get(Database.TELESCOP_KEY)
                 == session[get_column_name(Database.TELESCOP_KEY)]
+                and matches_session_target(session, img)
                 # "HISTORY" cards and STACKCNT are added by processing tools (Siril
                 # etc...), and a cube (NAXIS > 2) is how some tooling records time as
                 # a third axis; we never want to accidentally read any of those back
