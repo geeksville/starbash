@@ -1,5 +1,6 @@
 """Tests for local GitHub Pages site generation."""
 
+import ast
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -488,3 +489,119 @@ def test_publisher_renders_file_tree_of_the_output_directory(tmp_path):
     assert '<span class="sb-size">2.0 KB</span>' in post
     # The Files section is the final section on the page.
     assert post.index("## Files") > post.index("## Sessions")
+
+
+def _write_a_publishable_target(processed: Path, name: str = "M 42!") -> None:
+    """Write the split metadata a publishable target needs."""
+    target = processed / name
+    metadata = target / ".starbash"
+    metadata.mkdir(parents=True)
+    (metadata / "main.toml").write_text('[repo]\nkind = "processed-target"\n', encoding="utf-8")
+    (metadata / "about.toml").write_text(
+        '[about]\nsummary = "A target"\n[target]\nid = "M 42!"\n', encoding="utf-8"
+    )
+    (metadata / "sessions.toml").write_text(
+        '[[sessions]]\ndate = "2026-08-31"\nframes = []\n', encoding="utf-8"
+    )
+    (target / "M 42.jpg").write_bytes(b"jpeg")
+
+
+def _system_default_is_cp1252(monkeypatch) -> None:
+    """Make an *un-encoded* ``Path.write_text`` fall back to cp1252, as Windows does.
+
+    ``write_text(data)`` without an encoding uses the platform default — cp1252 on Windows —
+    and patching ``locale`` cannot drive it (CPython's ``open()`` reads the *C* module's
+    ``_locale.getpreferredencoding``).  Intercepting the write reproduces issue #29
+    deterministically; a write that asks for utf-8 is left untouched.
+    """
+    real = Path.write_text
+
+    def write_text(self, data, encoding=None, errors=None, newline=None):  # noqa: ANN001, ANN202
+        return real(self, data, encoding=encoding or "cp1252", errors=errors, newline=newline)
+
+    monkeypatch.setattr(Path, "write_text", write_text)
+
+
+class TestPublishedPagesAreUtf8:
+    """Issue #29: a page written in the system code page is not valid UTF-8."""
+
+    def test_every_published_text_file_decodes_as_utf8(self, tmp_path, monkeypatch):
+        """cp1252 writes ``·``/``—`` as single bytes, which no UTF-8 decoder accepts."""
+        processed = tmp_path / "processed"
+        processed.mkdir()
+        _write_a_publishable_target(processed)
+        _system_default_is_cp1252(monkeypatch)
+
+        _publisher(tmp_path).publish()
+
+        site = tmp_path / "site"
+        text_files = [
+            path
+            for path in sorted(site.rglob("*"))
+            if path.is_file() and path.suffix in {".md", ".html", ".json", ".yml", ".toml"}
+        ]
+        assert text_files, "the fixture must publish something to test"
+        for path in text_files:
+            path.read_bytes().decode("utf-8")  # UnicodeDecodeError without the fix
+
+        # The test would pass vacuously if nothing non-ASCII reached the pages.
+        assert any(
+            any(ord(char) > 127 for char in path.read_text(encoding="utf-8")) for path in text_files
+        ), "a published file must contain a non-ASCII character for this test to mean anything"
+
+
+class TestTextIoOnThePublishPath:
+    """A missing ``encoding=`` is the platform default — the bug behind issue #29."""
+
+    @staticmethod
+    def _guarded_files() -> list[Path]:
+        """The publish path, plus the template loader that feeds it."""
+        source = Path(__file__).parents[2] / "src" / "starbash"
+        return sorted(source.joinpath("publish").glob("*.py")) + [source / "toml.py"]
+
+    @staticmethod
+    def _is_text_mode(call) -> bool:
+        """False for ``open()`` in a binary mode, where an encoding means nothing."""
+        mode = ""
+        if call.args and isinstance(call.args[0], ast.Constant):
+            mode = str(call.args[0].value)
+        for keyword in call.keywords:
+            if keyword.arg == "mode" and isinstance(keyword.value, ast.Constant):
+                mode = str(keyword.value.value)
+        return "b" not in mode
+
+    @staticmethod
+    def _is_file_open(call) -> bool:
+        """True for a *file* ``open`` in text mode — not, say, ``ProcessedTarget.open()``.
+
+        The builtin is a bare ``open(...)``; a method call on a lower-case receiver is a file
+        object (``path.open("rb")``), while a capitalised receiver names a class.
+        """
+        func = call.func
+        if isinstance(func, ast.Name):
+            return True
+        if isinstance(func, ast.Attribute):
+            receiver = func.value
+            return not (isinstance(receiver, ast.Name) and receiver.id[:1].isupper())
+        return False
+
+    def test_every_text_read_and_write_names_its_encoding(self):
+        missing: list[str] = []
+        for path in self._guarded_files():
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                func = node.func
+                name = func.attr if isinstance(func, ast.Attribute) else None
+                if name not in {"read_text", "write_text", "open"}:
+                    continue
+                if name == "open" and not (self._is_file_open(node) and self._is_text_mode(node)):
+                    continue
+                if not any(keyword.arg == "encoding" for keyword in node.keywords):
+                    missing.append(f"{path.name}:{node.lineno}: {name}() without encoding=")
+
+        assert not missing, (
+            "text I/O must name its encoding, or a Windows run writes the system code page "
+            "(issue #29):\n" + "\n".join(missing)
+        )

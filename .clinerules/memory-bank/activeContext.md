@@ -217,6 +217,37 @@ follow-up commit (`659b28f`, unpushed, on this branch) limits `push` to `main`, 
 **without** `--delete-branch` so that commit would not be discarded with the branch.
 
 
+## Current work focus — published pages must be valid UTF-8 (issue #29, **fixed 2026-12-30**)
+
+Issue [#29](https://github.com/geeksville/starbash/issues/29) (0.3.14, Windows, Python 3.13):
+`sb publish github` wrote the target pages in the **Windows system encoding** (cp1252), not UTF-8, and
+GitHub names non-UTF-8 files as a cause of failed Pages builds.
+
+- **Root cause.** `Path.write_text()` without `encoding=` uses the platform default. Two calls in
+  `publish/github.py` did exactly that — `(posts / page_name).write_text(post)` (the per-target page) and
+  `(self.site_dir / "index.md").write_text(index)` — and every target page contains `·` (the citation line
+  in `templates/report/target.md.jinja` joins its parts with `' · '`), which cp1252 writes as the single
+  byte `0xb7`. The same omission sat in `github_service.py` (reading `README.md.jinja`, which contains `…`,
+  so the bootstrapped repository's README was mojibake on Windows), in `toml.py`'s TOML-template loader
+  (latent: no TOML template has non-ASCII yet) and in the credentials file.
+- **Fix.** An explicit `encoding="utf-8"` at each of those six sites. Everything else on that path was
+  already correct: the other site files (`_config.yml`, `Gemfile`, `default.html`, `export.json`, the
+  release manifest) pass it, Jinja's `PackageLoader` decodes templates as UTF-8, and tomlkit's `TOMLFile`
+  always opens with UTF-8.
+- **Rejected.** The issue's `PYTHONUTF8=1` workaround (every user would have to remember it) and
+  ASCII-only output (the report deliberately uses `·`/`—`).
+- **Tests.** `tests/unit/test_publish_github.py`: a behavioural test publishes a target with
+  `Path.write_text` patched so an *un-encoded* write falls back to cp1252 — the way Windows behaves — and
+  requires every published text file to decode as strict UTF-8 (pre-fix it fails with
+  **`UnicodeDecodeError: 'utf-8' codec can't decode byte 0xb7`** — the reporter's exact finding); plus an
+  `ast` guard that every `read_text`/`write_text`/text-mode `open()` in `src/starbash/publish/*.py` and
+  `starbash/toml.py` names its encoding (also fails pre-fix). The helper records why patching `locale`
+  cannot drive this test: CPython's `open()` reads the *C* module's `_locale.getpreferredencoding`.
+  `just lint` clean (0 basedpyright errors); full suite **1750 passed, 1 skipped**.
+- **Not done.** Only the publish path and `toml.py` are guarded; the rest of `src/` is unaudited (a
+  repo-wide guard needs the remaining sites fixed first).
+
+
 ## Current work focus — a console that cannot encode our output must not kill the command (Sentry STARBASH-4G, **fixed 2026-12-27**)
 
 `sb repo add <path>` on a Windows console whose code page is cp1252 died before
