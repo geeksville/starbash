@@ -214,14 +214,16 @@ def kill_process_tree(process: subprocess.Popen[str]) -> None:
     here, so it asks ``taskkill`` for the tree.
     """
     if os.name == "nt":
-        # /T kills the tree rooted at this pid; /F skips the confirmation prompt.
-        subprocess.run(
-            ["taskkill", "/F", "/T", "/PID", str(process.pid)],
-            capture_output=True,
-            check=False,
-        )
+        # /T kills the tree rooted at this pid; /F skips the confirmation prompt.  Guarded:
+        # a Windows without taskkill (or with it blocked) must still end the tool.
         with contextlib.suppress(OSError):
-            process.kill()  # already gone
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                capture_output=True,
+                check=False,
+            )
+        with contextlib.suppress(OSError):
+            process.kill()  # already gone, or the treekill did it
     else:
         try:
             os.killpg(os.getpgid(process.pid), signal.SIGKILL)
