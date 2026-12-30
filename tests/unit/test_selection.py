@@ -171,6 +171,45 @@ class TestSelectionSave:
             assert "Failed to save selection state" in caplog.text
 
 
+class TestTheConfigFileMatchesMemory:
+    """Issue #34: what the page shows must be what the next ``Starbash`` reads."""
+
+    def test_reselecting_the_original_target_is_written(self, temp_repo_dir):
+        """A -> B -> A must not leave B on disk for the run to read.
+
+        The page and a run use different ``Starbash`` instances - a worker never shares the
+        GUI's SQLite connection, so it builds its own ``Repo`` - and ``toml_repo``'s
+        ``write_config()`` skips a write whose text equals the text it last **read**
+        (``_as_read``, set when the file is loaded and never refreshed after a write).  The
+        third write therefore used to be dropped: the file still said B, and the run
+        processed B while the page showed A.
+        """
+
+        def _repo() -> Repo:
+            """A fresh ``Repo`` over the same file, the way a new ``Starbash`` sees it."""
+            return RepoManager().add_repo(make_file_url(temp_repo_dir))
+
+        # A real preferences repo always has a [repo] table: toml-repo *discards* a
+        # directory config without one and hands back the default, so the fixture's
+        # empty file would load as "no config at all" instead of the saved selection.
+        (temp_repo_dir / get_config_suffix()).write_text('[repo]\nkind = "preferences"\n')
+
+        # The file already holds A when the user opens Starbash.
+        Selection(_repo()).set_targets(["m42"])
+
+        # The page: the user clicks B, then clicks A again.
+        page = Selection(_repo())
+        page.set_targets(["ngc7000"])
+        page.set_targets(["m42"])
+
+        # The run: a fresh Starbash reading the same file.
+        assert Selection(_repo()).targets == ["m42"]
+
+        config_text = (temp_repo_dir / get_config_suffix()).read_text()
+        assert "m42" in config_text
+        assert "ngc7000" not in config_text
+
+
 class TestSelectionClear:
     """Tests for Selection.clear method."""
 

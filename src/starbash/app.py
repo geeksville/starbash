@@ -48,7 +48,7 @@ from starbash.os import make_output_encoding_safe, symlink_or_copy
 from starbash.paths import get_user_cache_dir, get_user_config_dir, get_user_config_path
 from starbash.score import ScoredCandidate, score_candidates
 from starbash.selection import Selection, build_search_conditions
-from starbash.toml import toml_from_template
+from starbash.toml import toml_from_template, write_config_fully
 from starbash.tool import init_tools
 from starbash.url import make_file_url
 from starbash.windows import windows_init
@@ -494,7 +494,7 @@ class Starbash:
 
             # we don't yet always write default config files at roots of repos, but it would be easy to add here
             # r.write_config()
-            self.user_repo.write_config()
+            write_config_fully(self.user_repo)
 
     def guess_sessions(self, ref_session: SessionRow, want_type: str) -> list[ScoredCandidate]:
         """Given a particular session type (i.e. FLAT or BIAS etc...) and an
@@ -792,7 +792,7 @@ class Starbash:
             self.repo_manager.repos.remove(repo)
 
         # Write the updated config
-        self.user_repo.write_config()
+        write_config_fully(self.user_repo)
 
         return removal
 
