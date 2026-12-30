@@ -1941,6 +1941,39 @@ def test_processing_page_confirms_a_low_disk_run(
     assert started  # ... and a yes still runs it (a warning, not a gate)
 
 
+def test_a_failed_pre_run_check_is_reported_not_silently_ignored(
+    qtbot, app_context, bus, monkeypatch
+):
+    """Issue #36: an unreachable cache folder must not make the click a silent no-op.
+
+    The exception used to escape the Qt slot, so PySide printed it to a console a GUI
+    user does not have and the page never changed - the button simply did nothing.
+    """
+    import starbash.ui.qt.pages.processing as processing_page
+    from starbash.exception import FilesystemUnavailableError
+    from starbash.ui.qt.pages.processing import ProcessingPage
+
+    page = ProcessingPage(app_context, bus)
+    qtbot.addWidget(page)
+
+    started: list[object] = []
+    monkeypatch.setattr(page, "start_job", lambda job, **kwargs: started.append(job))
+
+    def _unreachable(sb, sessions=None):
+        raise FilesystemUnavailableError("creating the cache folder /gone/cache", OSError("gone"))
+
+    monkeypatch.setattr(processing_page, "disk_warning", _unreachable)
+    shown: list[str] = []
+    monkeypatch.setattr(page, "show_error", lambda message, title="Starbash": shown.append(message))
+
+    page.start_run()
+
+    # A run that cannot reach its cache is not started, and the user is told why.
+    assert started == []
+    assert shown and "/gone/cache" in shown[0]
+    assert page.caption_label.text().startswith("Cannot start the run:")
+
+
 def test_processing_page_confirms_only_big_runs(qtbot, app_context, bus, monkeypatch):
     """Issue #27: the large-run confirm fires only above the threshold.
 

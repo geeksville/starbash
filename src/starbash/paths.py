@@ -3,6 +3,8 @@ from pathlib import Path
 
 from platformdirs import PlatformDirs
 
+from starbash.exception import FilesystemUnavailableError
+
 app_name = "starbash"
 app_author = "geeksville"
 dirs = PlatformDirs(app_name, app_author)
@@ -53,11 +55,26 @@ def set_test_directories(
     _override_state_dir = state_dir_override
 
 
+def _ensure_dir(path: Path, what: str) -> Path:
+    """Create ``path``, explaining the failure when the filesystem will not take it.
+
+    A vanished external drive, a dangling symlink, a parent that is a file or a
+    permission problem must not reach the user as a bare ``OSError``/
+    ``FileExistsError``: they need to know which folder Starbash could not reach and
+    what to check (issue #36).  The caller gets a :class:`FilesystemUnavailableError`
+    naming the folder instead.
+    """
+    try:
+        os.makedirs(path, exist_ok=True)
+    except OSError as exc:
+        raise FilesystemUnavailableError(f"creating the {what} folder {path}", exc) from exc
+    return path
+
+
 def get_user_config_dir() -> Path:
     """Get the user config directory. Returns test override if set, otherwise the real user directory."""
     dir_to_use = _override_config_dir if _override_config_dir is not None else config_dir
-    os.makedirs(dir_to_use, exist_ok=True)
-    return dir_to_use
+    return _ensure_dir(dir_to_use, "config")
 
 
 def get_user_config_path() -> Path:
@@ -71,8 +88,7 @@ def get_user_config_path() -> Path:
 def get_user_data_dir() -> Path:
     """Get the user data directory. Returns test override if set, otherwise the real user directory."""
     dir_to_use = _override_data_dir if _override_data_dir is not None else data_dir
-    os.makedirs(dir_to_use, exist_ok=True)
-    return dir_to_use
+    return _ensure_dir(dir_to_use, "data")
 
 
 def get_user_cache_dir() -> Path:
@@ -83,15 +99,13 @@ def get_user_cache_dir() -> Path:
         dir_to_use = Path(env_cache_dir)
     else:
         dir_to_use = cache_dir
-    os.makedirs(dir_to_use, exist_ok=True)
-    return dir_to_use
+    return _ensure_dir(dir_to_use, "cache")
 
 
 def get_user_documents_dir() -> Path:
     """Get the user documents directory. Returns test override if set, otherwise the real user directory."""
     dir_to_use = _override_documents_dir if _override_documents_dir is not None else documents_dir
-    os.makedirs(dir_to_use, exist_ok=True)
-    return dir_to_use
+    return _ensure_dir(dir_to_use, "documents")
 
 
 def get_user_state_dir() -> Path:
