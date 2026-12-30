@@ -34,6 +34,38 @@ four of B's included. Nothing before registration filtered them out.
   from a legitimate session.
 
 
+## Current work focus — a selection that goes A → B → A left B on disk (issue #34, **fixed 2026-12-30**)
+
+Issue [#34](https://github.com/geeksville/starbash/issues/34) (0.3.14, Windows, toml-repo 0.1.8): with target
+A already selected, clicking B on *Targets* and then A again left the page saying *"Will process: A"* while the
+**run processed B** — which could have replaced B's results.
+
+- **Root cause (upstream).** `toml_repo.Repo.write_config()` skips the write when the config text equals
+  `Repo._as_read` — the text as *originally read from disk* (set in `__init__`, never refreshed after a write).
+  So A → B → A looked like "unchanged": the third write was dropped and the file kept B. The page renders its
+  in-memory `Selection`; the run builds its **own** `Starbash` (the threading rule — a worker never shares the
+  GUI's SQLite connection) and reads the file, so it saw B. Verified in toml-repo 0.1.8 *and* on its
+  `origin/main`; there is no public API that refreshes that cache.
+- **Fix.** `starbash/toml.py` gains `write_config_fully(repo)`: it calls `repo.write_config()` and then re-syncs
+  `_as_read` to what is now on disk. All three write sites use it — `Starbash.add_local_repo`,
+  `Starbash.remove_repo_ref` and `Selection._save` — so every persisted-config path is covered.
+- **Upstream (prepared, handed over).** The durable fix is `write_config()` updating `self._as_read` after the
+  write; that change sits in the **`toml-repo` submodule working tree** (`src/toml_repo/repo.py`, plus its own
+  regression test `tests/test_repo_write_config.py`) for the maintainer to commit/push as **0.1.9**. Once the
+  pin moves, `write_config_fully`'s re-sync is a no-op and gets removed. (The upstream test is deliberately
+  *not* in the tree yet: starbash's suite collects `toml-repo/tests/` and runs it against the **installed 0.1.8
+  wheel**, so it would fail here until the release lands.)
+- **Tests.** `tests/unit/test_selection.py::TestTheConfigFileMatchesMemory` — two `Repo` objects over one file,
+  the way the page and the run use them: A on disk, then B, then A again; the run must still see A. With the old
+  `selection.py` it fails with **`assert ['ngc7000'] == ['m42']`**, exactly the reported bug. The upstream test
+  fails the same way without the `_as_read` line (validated against the submodule source: 40 passed, 1 skipped,
+  plus the new test green).
+- **Note for future test authors.** toml-repo *discards* a directory config with no `[repo]` table (it returns
+  the default instead), so a `Repo` over a fixture's empty `starbash.toml` loads as "no config at all" — write a
+  `[repo]` table when a test needs a config to survive a reload.
+- **Not done.** The `write_config_fully` workaround is deliberately temporary (removed with the pin bump).
+
+
 ## Current work focus — a space in the output folder moved the outputs (issue #33, **fixed 2026-12-30**)
 
 Issue [#33](https://github.com/geeksville/starbash/issues/33): with the output folder set to

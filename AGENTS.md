@@ -20,7 +20,11 @@ to calibrate and stack images per target. CLI-first (Typer), commands `sb` / `st
   date range, filter, image type). Feeds `Database.search_session()`.
 - **Repos/config**: `src/repo` (aka `toml_repo`) — loads/merges TOML "repos" with precedence
   (last wins). `union()` returns a MultiDict; `get(key, default)` reads highest-precedence value.
-  Repo URLs: `file:///...` and `pkg://defaults`. Supports `[import]` for TOML reuse.
+  Repo URLs: `file:///...` and `pkg://defaults`. Supports `[import]` for TOML reuse. **Persist the
+  user's config through `starbash.toml.write_config_fully()`**, never `Repo.write_config()`
+  directly: toml-repo skips a write whose text matches the text it last *read*, so a value that
+  returns to that text (select target A, then B, then A) is never persisted and the next process
+  reads the stale one (issue #34).
 - **Processing pipeline**: `src/starbash/processing.py` + `src/starbash/stages.py` +
   `src/starbash/doit.py`. Stages defined via `[[stage]]` TOML entries (`tool`, `when`, `script`/
   `script-file`, `context`, `input`, `temporaries`). Context expansion uses `str.format_map`

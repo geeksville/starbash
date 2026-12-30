@@ -164,6 +164,15 @@ Implementation and design plans live in `doc/plans/*.md` and are tracked in git.
   arguments in the recipes. Fix: the core rewrites only the *generated* part of the path, `tool/siril.py`
   quotes `-d <dir>`, and 8 recipe files in the `starbash-recipes` submodule quote their path arguments.
   **Implemented 2026-12-30** (submodule push + tag required, see the plan).
+- `doc/plans/config-write-cache.md` — issue #34: with target A already selected, clicking B and then
+  A again on *Targets* left **B** on disk, so *Run* processed B while the page said A (`toml_repo`'s
+  `Repo.write_config()` skips a write whose text equals `_as_read` — the text it last *read*, set at
+  load and never refreshed — so A → B → A looked unchanged). Fix: `starbash/toml.py`'s
+  `write_config_fully()` re-syncs that cache after the write, and is used by
+  `Starbash.add_local_repo`, `Starbash.remove_repo_ref` and `Selection._save`. The durable fix —
+  updating `_as_read` inside `write_config()` — is prepared in the `toml-repo` submodule for release
+  0.1.9 (with its own regression test); bumping the pin and dropping this workaround is a follow-up.
+  **Implemented 2026-12-30.**
 - `doc/plans/session-frame-target.md` — issue #35: one night shot A, then B, then A gave session
   A ten frames but handed the pipeline **fourteen** (all of B's), because
   `Starbash.get_session_images()` selected by the session's `start`/`end` range (which
