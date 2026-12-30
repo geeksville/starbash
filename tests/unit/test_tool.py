@@ -877,6 +877,7 @@ class TestToolRun:
             if process.poll() is None:
                 process.kill()
 
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX process groups exist only on POSIX")
     def test_a_missing_process_group_still_ends_the_tool(self, monkeypatch):
         """When the process group cannot be signalled, the child alone is killed (issue #28)."""
         import subprocess as sp
