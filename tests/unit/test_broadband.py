@@ -397,14 +397,16 @@ class TestDownstreamGuards:
 def _merge_context(broadband: FileInfo, starless_dir: Path, stretch: float = 1000) -> dict:
     """The two inputs merge_stars expands: the starless file and the optional plate.
 
-    ``merge_stars`` also reads the starless file's sibling ``starmask_<palette>.fits``
-    at *expansion* time (``starmask_compression``), so a real one has to exist on disk.
+    ``merge_stars`` also reads the starless file's sibling ``hms_starmask_<palette>.fits``
+    at *expansion* time (``starmask_compression``) - VeraLux's corrected star layer, which
+    replaced starnet's raw ``starmask_<palette>.fits`` when the core recovery was added
+    (starbash issue #31) - so a real one has to exist on disk.
     An all-zero mask compresses to the identity (``k == 1.0``), keeping the expanded
     script's numbers predictable.
     """
     starless = starless_dir / "hms_starless_SHO.fits"
     fits.PrimaryHDU(np.zeros((3, 8, 8), dtype=np.float32)).writeto(
-        starless_dir / "starmask_SHO.fits"
+        starless_dir / "hms_starmask_SHO.fits"
     )
     return {
         "input": {

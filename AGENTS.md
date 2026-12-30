@@ -431,3 +431,32 @@ that prompts will hang until it times out. This environment sets `PAGER=less`, s
   published pages came out as invalid UTF-8 (`·` written as the lone byte `0xb7`), which GitHub names
   as a cause of failed Pages builds (issue #29). `tests/unit/test_publish_github.py` guards the
   publish path with an `ast` walk; name the encoding wherever you add text I/O.
+- **The two halves of a star-layer handoff must agree on the filename, and a new stage output
+  quietly gains consumers.** VeraLux writes a corrected star layer for `merge_stars` to blend
+  (`hms_starmask_<palette>.fits`, issue #31); the two recipes derive that name independently - one
+  declares it, the other string-replaces `hms_starless_` - so
+  `tests/unit/test_veralux_stretch.py::TestTheRecipeWiring` expands the declaration and asserts it
+  equals what `merge_stars` looks for. Adding a second output to a stage also adds a consumer:
+  `thumbnail` follows `(veralux|merge_stars).*` with no filename filter, so it needs a
+  `filename`/`exclude` entry or it renders the mask as if it were a picture.
+- **A recipe script must not define module-level names starting with `_`.** `PythonTool` compiles
+  scripts with the permissive policy in `src/starbash/tool/python.py`, which rejects `_`-prefixed
+  names unless they are indented (locals are fine), so module-level helpers must be named plainly
+  (`box_blur`, not `_box_blur`).
+- **A fetched recipe script may only import what starbash actually depends on.** `scipy` is not a
+  starbash dependency - it is present transitively at most - so the VeraLux core-detection port is
+  numpy-only; importing scipy from a fetched script would fail for users. The sandbox allows
+  numpy/astropy/tifffile/PIL and `starbash.*`, and denies `open()`, so write files through
+  astropy/PIL.
+- **A recipe script runs under RestrictedPython, which offers far fewer builtins than Python.**
+  `getattr`, `tuple`, `zip`, `enumerate`, `sorted`, `map`, `filter` and `format` are all absent,
+  and `for a, b in <sequence of pairs>` fails with `NameError: _iter_unpack_sequence_` (a plain
+  `a, b = x` assignment works). A *missing attribute* does not raise either: the attribute guard
+  substitutes `None`, so a stage parameter a cached toml has not declared reads as `None` rather
+  than raising `AttributeError` - test `is None`, never falsiness, so a deliberate `0` survives.
+  `tests/unit/test_veralux_stretch.py::TestTheScriptInTheSandbox` compiles the shipped script with
+  the real policy and drives `starbash_main()` against a fake context; direct calls to the script's
+  functions cannot catch any of this (four such bugs were found that way - `getattr`, `tuple`,
+  `zip`, for-unpacking - after `just lint` and the whole suite were green). A recipe fetched from
+  a floating URL must keep working on *released* starbash, so fix the script rather than widening
+  the sandbox.
