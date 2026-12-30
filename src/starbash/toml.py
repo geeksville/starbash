@@ -14,7 +14,6 @@ from starbash import url
 
 __all__ = [
     "toml_from_template",
-    "write_config_fully",
 ]
 
 
@@ -66,32 +65,6 @@ def _toml_encoder(obj: Any) -> Item:
 
 
 tomlkit.register_encoder(_toml_encoder)
-
-
-def write_config_fully(repo: Any) -> None:
-    """Write ``repo``'s config file for sure, keeping toml-repo's read-cache in step.
-
-    ``toml_repo.Repo.write_config()`` skips the write when the config text equals the text
-    it last **read** (``Repo._as_read``, set only when the file is *loaded*) and never
-    refreshes that cache, so a value that returns to what was read looks like a no-op:
-    selecting target A, then B, then A again left B in the user's ``starbash.toml``, and
-    the next :class:`~starbash.app.Starbash` - which is exactly what a GUI run builds -
-    read B while the page still showed A (issue #34).
-
-    Re-syncing the cache after the write makes the next comparison meaningful.  toml-repo
-    has the same fix prepared for release 0.1.9 (``write_config`` updating its own
-    ``_as_read``); once that is released and pinned this is a harmless no-op that can be
-    deleted.  ``repo`` is a ``toml_repo.Repo``: it is typed loosely on purpose, because we
-    reach into its private read-cache.
-
-    Args:
-        repo: the repository whose (possibly modified) config should be persisted.
-    """
-    repo.write_config()
-
-    as_written = repo.config.as_string()
-    if getattr(repo, "_as_read", as_written) != as_written:
-        repo._as_read = as_written
 
 
 def toml_from_list(items: list[Any]) -> Array:
