@@ -689,7 +689,7 @@ class GitHubPublisher:
                     processing_citation=processing_citation,
                     session_citations=session_citations,
                 )
-                (posts / page_name).write_text(post)
+                (posts / page_name).write_text(post, encoding="utf-8")
                 index_targets.append(
                     {
                         "name": name,
@@ -700,7 +700,7 @@ class GitHubPublisher:
                 progress.update(task, description=f"Generated {name}", advance=1)
 
             index = self.environment.get_template("index.md.jinja").render(targets=index_targets)
-            (self.site_dir / "index.md").write_text(index)
+            (self.site_dir / "index.md").write_text(index, encoding="utf-8")
             if release_assets:
                 (self.site_dir / RELEASE_ASSETS_MANIFEST).write_text(
                     json.dumps({"assets": release_assets}, indent=2) + "\n",

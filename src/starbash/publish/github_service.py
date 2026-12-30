@@ -755,7 +755,7 @@ class GitHubService:
     ) -> dict[str, Any]:
         """Create an initial commit for an existing empty repository."""
         readme = resources.files("starbash").joinpath("templates/report/README.md.jinja")
-        template = Environment().from_string(readme.read_text())
+        template = Environment().from_string(readme.read_text(encoding="utf-8"))
         rendered = template.render(
             pages_url=pages_url,
             github_username=github_username,

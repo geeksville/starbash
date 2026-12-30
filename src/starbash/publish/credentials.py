@@ -110,7 +110,7 @@ class SimpleCredentialStore:
         """Return the saved token, if one exists."""
         if not self.path.exists():
             return None
-        document = tomlkit.parse(self.path.read_text())
+        document = tomlkit.parse(self.path.read_text(encoding="utf-8"))
         github = document.get("github", {})
         if not isinstance(github, dict):
             return None
@@ -144,7 +144,7 @@ class SimpleCredentialStore:
         if credential.login:
             github["login"] = credential.login
         document["github"] = github
-        temporary.write_text(tomlkit.dumps(document))
+        temporary.write_text(tomlkit.dumps(document), encoding="utf-8")
         try:
             temporary.chmod(stat.S_IRUSR | stat.S_IWUSR)
         except OSError:

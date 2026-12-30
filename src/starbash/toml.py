@@ -95,7 +95,11 @@ def toml_from_template(
         overrides (dict[str, Any], optional): variables to override in the template. If None, no overrides.
     """
 
-    tomlstr = resources.files("starbash").joinpath(f"templates/{template_name}.toml").read_text()
+    tomlstr = (
+        resources.files("starbash")
+        .joinpath(f"templates/{template_name}.toml")
+        .read_text(encoding="utf-8")
+    )
 
     if overrides is not None:
         # add default vars always available
