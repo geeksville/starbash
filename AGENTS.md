@@ -402,3 +402,8 @@ that prompts will hang until it times out. This environment sets `PAGER=less`, s
   `Page.show_error()` + the caption (and logged with its traceback) — see
   `tests/unit/test_gui.py::test_a_failed_pre_run_check_is_reported_not_silently_ignored`.
 - Rich markup mode is on for the Typer app; SQLite row factory is `sqlite3.Row`.
+- **Every text file Starbash reads or writes must name `encoding="utf-8"`.** A bare
+  `Path.write_text(...)`/`read_text()` uses the platform default — cp1252 on Windows — so the
+  published pages came out as invalid UTF-8 (`·` written as the lone byte `0xb7`), which GitHub names
+  as a cause of failed Pages builds (issue #29). `tests/unit/test_publish_github.py` guards the
+  publish path with an `ast` walk; name the encoding wherever you add text I/O.

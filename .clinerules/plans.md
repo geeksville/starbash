@@ -126,6 +126,14 @@ Implementation and design plans live in `doc/plans/*.md` and are tracked in git.
   `ProcessedTarget.has_run`, indexed-target listing + on-demand planning on the
   Targets screen, and the Sessions page's *Use as selection* / *Process only this
   session* write-back).
+- `doc/plans/publish-utf8.md` — issue #29: `sb publish github` wrote the per-target pages and
+  `index.md` with `Path.write_text()` and **no encoding**, so on Windows they came out in cp1252
+  and `·` became the single byte `0xb7` — invalid UTF-8, which GitHub names as a cause of failed
+  Pages builds. Fix: an explicit `encoding="utf-8"` on every text read/write the publish path
+  performs (the two pages, the README template, the TOML-template loader, the credentials file),
+  an `ast` guard that fails when a new call omits it, and a behavioural test that simulates a
+  Windows code page (pre-fix it fails with `UnicodeDecodeError: ... byte 0xb7`).
+  **Implemented 2026-12-30.**
 - `doc/plans/console-encoding.md` — a Windows console on a cp1252 code page gave
   Python a `strict` text stream, so the startup banner's 🚀 raised
   `UnicodeEncodeError` and `sb repo add` died before doing anything — twice, since
