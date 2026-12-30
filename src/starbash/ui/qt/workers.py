@@ -20,6 +20,11 @@ from typing import Any
 import shiboken6
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal, Slot
 
+# The token itself lives in the core (`starbash.cancel`): the core has to stop a run when a
+# front end asks, and must never import Qt.  Re-exported here so every GUI module and test
+# keeps importing it from this module (issue #28 made the core use it too).
+from starbash.cancel import CancelToken, JobCancelled
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -83,30 +88,6 @@ def guard_callback(
             callback(*args)
 
     return guarded
-
-
-class JobCancelled(Exception):
-    """Raised inside a worker when its :class:`CancelToken` was triggered."""
-
-
-class CancelToken:
-    """A tiny cooperative cancellation flag shared with a running job."""
-
-    def __init__(self) -> None:
-        self._cancelled = False
-
-    def cancel(self) -> None:
-        """Request cancellation."""
-        self._cancelled = True
-
-    def is_cancelled(self) -> bool:
-        """Return ``True`` once :meth:`cancel` has been called."""
-        return self._cancelled
-
-    def raise_if_cancelled(self) -> None:
-        """Raise :class:`JobCancelled` if cancellation was requested."""
-        if self._cancelled:
-            raise JobCancelled()
 
 
 class WorkerSignals(QObject):

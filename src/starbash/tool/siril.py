@@ -162,4 +162,11 @@ class SirilTool(ExternalTool):
         # and the run would die before the script even started (issue #33).
         cmd = f"{siril_command} -d {quote_executable(temp_dir)} -s -"
 
-        tool_run(cmd, temp_dir, script_content, timeout=self.timeout, log_out=log_out)
+        tool_run(
+            cmd,
+            temp_dir,
+            script_content,
+            timeout=self.timeout,
+            log_out=log_out,
+            cancel=context.get("cancel_token"),
+        )

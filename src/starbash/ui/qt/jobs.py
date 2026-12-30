@@ -5,9 +5,10 @@ private SQLite connection and can safely run off the GUI thread.  Detailed
 progress is not pushed from here - the core publishes it on the event bus and
 :class:`~starbash.ui.qt.bridge.EventBusBridge` forwards it to the GUI.
 
-Jobs poll their :class:`~starbash.ui.qt.workers.CancelToken` between phases.
-Cancellation is therefore *cooperative*: it takes effect at the next phase
-boundary, not mid-recipe.
+Jobs poll their :class:`~starbash.cancel.CancelToken` between phases, and a processing run
+hands it to the core, which checks it before every task and kills the tool that is running
+when it is triggered.  Cancellation is therefore *cooperative*: it stops the run at the next
+task boundary, and ends a recipe in flight rather than waiting for it.
 """
 
 from __future__ import annotations
@@ -82,11 +83,14 @@ def process_job(
     # Bind before the `with`: `__exit__` can suppress exceptions, so the type
     # checker (correctly) can't prove the body ran.
     results: list[Any] = []
-    with Starbash("gui.process") as sb, Processing(sb) as proc:
+    with Starbash("gui.process") as sb, Processing(sb, token) as proc:
         # Pick up frames added since the last run (unless the user opted out with
         # the `reindex.auto` preference); the page draws its progress from events.
         proc.reindex_if_needed()
         token.raise_if_cancelled()
+        # Hand the token to the run itself: from here on the core checks it before every
+        # task and kills the tool that is running when it is triggered, so Cancel works
+        # while processing (issue #28).
         results = proc.run_all_stages()
 
     summary = ResultSummary.from_results(results)

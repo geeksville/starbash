@@ -239,7 +239,7 @@ def test_rc_astro_json_progress_is_published_as_tool_progress(monkeypatch, recor
     from starbash.tool.base import Tool
     from starbash.tool.rcastro import RCAstroTool
 
-    def fake_stream(cmd, cwd, on_line, timeout=None, log_out=None, stdout_mime=None):
+    def fake_stream(cmd, cwd, on_line, timeout=None, log_out=None, stdout_mime=None, cancel=None):
         on_line('{"event":"progress","done":37.0,"eta":12.0}')
         on_line('{"event":"status","phase":"saving","message":"Saving"}')
         on_line('{"event":"info","topic":"version","cliVersion":"1.1.3"}')
