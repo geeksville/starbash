@@ -15,6 +15,7 @@ from typing import Any, cast
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPersistentModelIndex, Qt
 from PySide6.QtGui import QFont
 
+from starbash import to_local_datetime
 from starbash.database import Database
 
 __all__ = [
@@ -79,12 +80,18 @@ class Column:
     width: int = 120
     align_right: bool = False
     fmt: Callable[[Any], str] | None = None
+    #: When set, the *whole row* is handed to this formatter instead of the single value under
+    #: ``key``.  A cell that summarises several fields (the raw/finished frame counts, say) needs
+    #: the row, and keeping that in the column is what lets the services return plain data.
+    row_fmt: Callable[[Mapping[str, Any]], str] | None = None
     #: When set, the row value under this key is a URL that makes the cell a link
     #: (underlined, clickable and hover-previewable) - see ``LINK_ROLE``.
     link_key: str | None = None
 
     def render(self, row: Mapping[str, Any]) -> str:
         """Format ``row``'s value for this column as display text."""
+        if self.row_fmt is not None:
+            return self.row_fmt(row)
         value = row.get(self.key)
         if value is None:
             return ""
@@ -186,12 +193,41 @@ class DictTableModel(QAbstractTableModel):
 # Pages pre-shape each row into a plain dict whose keys match these `Column.key`
 # values, so the models stay completely free of database knowledge.
 
+
+def format_frame_counts(row: Mapping[str, Any]) -> str:
+    """Render "318 raw + 22 finished" for a session row (issue #38).
+
+    ``num_images`` is an index-time count that includes the stacks an earlier run left in the
+    output folder; a run stacks only the raw ones.  Showing both is what makes the number
+    checkable against the selection, and it falls back to the plain count when the row has not
+    been through :func:`~starbash.ui.qt.services.load_sessions`.
+    """
+    raw = row.get("raw_frames")
+    finished = row.get("finished_frames")
+    if raw is None or finished is None:
+        return str(row.get("num_images") or "")
+    if int(finished) > 0:
+        return f"{raw} raw + {finished} finished"
+    return f"{raw} raw"
+
+
+def format_session_start(row: Mapping[str, Any]) -> str:
+    """Show a session's start as local ``YYYY-MM-DD HH:MM`` (issue #38).
+
+    The stored value is UTC, so printing it verbatim made a late evening read as the next day and
+    could make two different nights look identical.  An unparseable start is shown as it came.
+    """
+    start = str(row.get("start") or "")
+    local = to_local_datetime(start)
+    return local.strftime("%Y-%m-%d %H:%M") if local is not None else start
+
+
 SESSION_COLUMNS = [
     Column("Target", "object", 170),
     Column("Filter", "filter", 100),
     Column("Type", "imagetyp", 90),
-    Column("Start", "start", 170),
-    Column("Frames", "num_images", 80, align_right=True),
+    Column("Start", "start", 170, row_fmt=format_session_start),
+    Column("Frames", "num_images", 160, align_right=True, row_fmt=format_frame_counts),
     Column(
         "Integration (min)",
         "exptime_total",

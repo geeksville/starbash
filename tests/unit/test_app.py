@@ -656,6 +656,67 @@ class TestSearchSession:
             assert results[0][get_column_name(Database.OBJECT_KEY)] == "m31"
 
 
+class TestSessionFrameCounts:
+    """A session's frame count must match what a run will actually stack (issue #38)."""
+
+    def _session_with_a_finished_stack(self, setup_test_environment, app):
+        """Register one raw frame and one finished stack in a session; return the row."""
+        repo_dir = setup_test_environment["tmp_path"] / "image_repo"
+        repo_dir.mkdir()
+        (repo_dir / "starbash.toml").write_text("[repo]\nkind = 'images'\n")
+        repo = app.repo_manager.add_repo(make_file_url(repo_dir))
+
+        common = {
+            Database.DATE_OBS_KEY: "2023-10-15T20:30:00",
+            Database.FILTER_KEY: "Ha",
+            Database.IMAGETYP_KEY: "Light",
+            Database.OBJECT_KEY: "M31",
+            Database.TELESCOP_KEY: "Test",
+        }
+        app.db.upsert_image({**common, "path": "raw/light_0001.fit"}, repo.url)
+        # ``STACKCNT`` is what a stack of the night's frames carries, and it is what makes
+        # ``fits.is_processed_frame`` treat this as a product rather than a sub-frame.
+        app.db.upsert_image({**common, "path": "out/stack.fit", "STACKCNT": 12}, repo.url)
+
+        app.db.upsert_session(
+            {
+                get_column_name(Database.START_KEY): "2023-10-15T20:00:00",
+                get_column_name(Database.END_KEY): "2023-10-15T22:00:00",
+                get_column_name(Database.FILTER_KEY): "Ha",
+                get_column_name(Database.IMAGETYP_KEY): "Light",
+                get_column_name(Database.OBJECT_KEY): "M31",
+                get_column_name(Database.TELESCOP_KEY): "Test",
+                get_column_name(Database.NUM_IMAGES_KEY): 2,
+                get_column_name(Database.EXPTIME_TOTAL_KEY): 120.0,
+                get_column_name(Database.EXPTIME_KEY): 120.0,
+                get_column_name(Database.IMAGE_DOC_KEY): 1,
+            }
+        )
+        return app.db.search_session()[0]
+
+    def test_a_finished_stack_is_counted_apart_from_the_raw_frames(
+        self, setup_test_environment, mock_analytics
+    ):
+        """The stored ``num_images`` folds in the stack; the report must not."""
+        with Starbash() as app:
+            session = self._session_with_a_finished_stack(setup_test_environment, app)
+
+            assert app.session_frame_counts(session) == (1, 1)
+
+    def test_the_sessions_page_rows_carry_those_counts(
+        self, setup_test_environment, mock_analytics
+    ):
+        """``load_sessions`` puts them in the row, which is what the Frames column reads."""
+        from starbash.ui.qt.services import load_sessions
+
+        with Starbash() as app:
+            self._session_with_a_finished_stack(setup_test_environment, app)
+
+            (row,) = load_sessions(app)
+
+            assert (row["raw_frames"], row["finished_frames"]) == (1, 1)
+
+
 class TestGetSessionImages:
     """Tests for the get_session_images method."""
 

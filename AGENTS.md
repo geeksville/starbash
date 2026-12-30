@@ -271,6 +271,14 @@ never imports Qt (every Qt import is lazy), so CLI start-up is unaffected.
     forwarder republishing that error record — recursed into a `RecursionError` in an
     unrelated test. The `destroyed` handler must be a lambda/plain callable: PySide
     does not deliver `destroyed` to a slot defined on the dying object.
+- **A table cell that summarises several fields gets `Column.row_fmt`, and dates shown to the user
+  are local.** `Column.render()` hands the *whole row* to `row_fmt` — that is how the *Frames* column
+  shows "318 raw + 22 finished" (the stored `num_images` also counts stacks an earlier run wrote
+  back, which a run never stacks), while `ui/qt/services.py` keeps returning plain data. Session
+  `start` values are UTC, so a display formatter converts through `to_local_datetime()` and shows
+  `YYYY-MM-DD HH:MM`: two evenings that straddle midnight UTC must never print as the same date
+  (issue #38). `to_shortdate()` is deliberately *not* used for that — its value becomes part of
+  output *filenames*, so changing it would rename products and redo work.
 - **Busy states**: long work in a view shows
   `ui/qt/widgets/busy_indicator.py` (`BusyIndicator`), an understated arc plus
   caption that centres itself over any parent widget and only animates while

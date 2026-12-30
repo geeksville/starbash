@@ -17,6 +17,7 @@ There are deliberately two families of helpers:
 
 from __future__ import annotations
 
+import logging
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -86,11 +87,24 @@ def _as_float(value: Any) -> float:
 def load_sessions(sb: Starbash) -> list[dict[str, Any]]:
     """Return the sessions matching the current selection, shaped for the table.
 
+    Each row also carries ``raw_frames``/``finished_frames`` (see
+    :meth:`~starbash.app.Starbash.session_frame_counts`) so the *Frames* column can show what a run
+    will stack next to what is already finished.  The stored ``num_images`` counts finished stacks
+    too, which made "340 frames" for a 318-frame night impossible to check (issue #38).
+
     ``search_session()`` already returns plain dicts, but keyed by **SQL column
     name** (``num_images``, ``exptime_total``, ...).  Display formatting is the
     model's job (via each :class:`Column`'s formatter), so rows pass through as-is.
     """
-    return [dict(session) for session in sb.search_session()]
+    rows: list[dict[str, Any]] = []
+    for session in sb.search_session():
+        row = dict(session)
+        try:
+            row["raw_frames"], row["finished_frames"] = sb.session_frame_counts(session)
+        except Exception as exc:  # noqa: BLE001 - a frame count must never break the page
+            logging.debug("Could not count session frames: %s", exc)
+        rows.append(row)
+    return rows
 
 
 def load_session_images(sb: Starbash, session: dict[str, Any]) -> list[dict[str, Any]]:
