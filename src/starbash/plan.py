@@ -12,6 +12,7 @@ render it.  (The same rule the event bus follows - see
 
 from __future__ import annotations
 
+import logging
 import shutil
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -19,7 +20,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from starbash.aliases import normalize_target_name
-from starbash.database import Database, SessionRow, get_column_name
+from starbash.database import Database, ImageRow, SessionRow, get_column_name
+from starbash.fits import is_processed_frame
 from starbash.paths import get_user_cache_dir
 
 if TYPE_CHECKING:
@@ -48,6 +50,16 @@ _MAX_NAMED_TARGETS = 3
 #: (issue #27).  Override with the ``disk.space_multiplier`` preference if it is
 #: wrong for your workflows.
 _RUN_SPACE_MULTIPLIER = 3.0
+
+#: Share of a run's bytes that lands on an *output* repo (``processed`` /
+#: ``master``).
+#:
+#: The working set (:data:`_RUN_SPACE_MULTIPLIER`) lives in the cache; the output
+#: repos only receive the final products — a stack per channel plus the downstream
+#: stages — which is a small fraction of it.  Comparing the *whole* estimate with an
+#: output drive is what made the warning name the wrong drive when the cache was on
+#: another volume (issue #37).
+_OUTPUT_SPACE_SHARE = 0.1
 
 #: FITS header keys used to size a frame without touching the file.
 _NAXIS1, _NAXIS2, _NAXIS3, _BITPIX = "NAXIS1", "NAXIS2", "NAXIS3", "BITPIX"
@@ -171,13 +183,62 @@ def _frame_bytes(metadata: Mapping[str, Any]) -> int:
     return width * height * (abs(bitpix) // 8) * planes
 
 
+def _is_session_frame(session: SessionRow, image: ImageRow) -> bool:
+    """True when ``image`` could be one of ``session``'s own frames.
+
+    :meth:`Starbash.get_session_images` matches one filter/telescope/night rather
+    than one target (a frame may carry no ``OBJECT`` at all), so it can also return
+    a same-night session of another target.  A frame with a *different* target never
+    joined this session (``Database.get_session`` compares ``object``), so it is not
+    this session's work (issue #37).
+    """
+    target = image.get(Database.OBJECT_KEY)
+    if not target:
+        return True
+    wanted = session.get(get_column_name(Database.OBJECT_KEY))
+    if not wanted:
+        return False
+    return normalize_target_name(str(target)) == normalize_target_name(str(wanted))
+
+
+def _raw_frames_bytes(sb: Starbash, session: SessionRow) -> tuple[int, int]:
+    """``(bytes, frame count)`` of the raw sub-frames of ``session``.
+
+    Uses the same frame selection a run uses (:meth:`Starbash.get_session_images`,
+    which drops processed/stacked files), so a finished product that happens to sit
+    in the same folder cannot inflate the estimate (issue #37).  Frames whose
+    headers are missing are left out of the count, so the caller's average covers
+    them.  Returns ``(0, 0)`` when the frames cannot be read at all - an estimate
+    must never break its caller.
+    """
+    try:
+        images = sb.get_session_images(session)
+    except Exception as exc:  # noqa: BLE001 - a warning must never break a run
+        logging.debug("Could not size session %s from its frames: %s", session.get("id"), exc)
+        return 0, 0
+    total = 0
+    counted = 0
+    for image in images:
+        if not _is_session_frame(session, image):
+            continue
+        per_frame = _frame_bytes(image)
+        if per_frame > 0:
+            total += per_frame
+            counted += 1
+    return total, counted
+
+
 def estimate_run_bytes(sb: Starbash, sessions: list[SessionRow] | None = None) -> int:
     """Rough number of bytes a run of the current selection will write.
 
-    Sums the light frames' sizes (from the stored headers, so no file is touched)
-    and multiplies by :data:`_RUN_SPACE_MULTIPLIER`.  Frames whose size cannot be
-    read are charged the average of those that could, so the estimate errs high
-    rather than pretending they are free.
+    Sizes the light frames a run will actually stack - from the stored headers, so
+    no file is touched - and multiplies by :data:`_RUN_SPACE_MULTIPLIER`.  A session
+    is normally sized from its representative frame, but that frame is not always a
+    raw sub-frame: a processed product sitting in the same folder (or one whose
+    headers are unknown) is not what the run will stack, so such a session is sized
+    from its own raw frames instead (issue #37).  Frames whose size cannot be read
+    are charged the average of those that could, so the estimate errs high rather
+    than pretending they are free.
 
     Returns ``0`` when there is nothing to process or no frame could be sized.
     """
@@ -197,10 +258,19 @@ def estimate_run_bytes(sb: Starbash, sessions: list[SessionRow] | None = None) -
         if frames <= 0:
             continue
         metadata = session.get("metadata")
-        per_frame = _frame_bytes(metadata) if isinstance(metadata, Mapping) else 0
+        per_frame = 0
+        if isinstance(metadata, Mapping) and not is_processed_frame(metadata):
+            per_frame = _frame_bytes(metadata)
         if per_frame > 0:
             known_bytes += per_frame * frames
             known_frames += frames
+            continue
+        # A processed representative (or one whose headers are gone) cannot size the
+        # session's raw sub-frames - size the frames the run will actually stack.
+        raw_bytes, raw_frames = _raw_frames_bytes(sb, session)
+        if raw_frames > 0:
+            known_bytes += raw_bytes
+            known_frames += raw_frames
         else:
             unknown_frames += frames
 
@@ -217,52 +287,86 @@ class DiskEstimate:
 
     needed_bytes: int
     free_bytes: int
-    #: The directory with the least free space (the one that will fill first).
+    #: The directory on the volume this estimate is about: the one that is short of
+    #: space, or (when nothing is short) the one with the least free space.
     path: Path
 
     @property
     def short(self) -> bool:
-        """True when the run looks like it will not fit."""
+        """True when the run looks like it will not fit on :attr:`path`'s volume."""
         return self.needed_bytes > self.free_bytes
 
     def describe(self) -> str:
-        """A one-line message for a user (warning or reassurance)."""
+        """A one-line message for a user (warning or reassurance).
+
+        Names :attr:`path` as the volume the numbers are about, because a run can
+        span several and they are not always on the same drive (issue #37).
+        """
         needed = _human_bytes(self.needed_bytes)
         free = _human_bytes(self.free_bytes)
         if self.short:
             return (
-                f"Low disk space: this run may need about {needed}, but only "
-                f"{free} is free on {self.path}."
+                f"Low disk space: this run may need about {needed} on {self.path}, "
+                f"but only {free} is free there."
             )
-        return f"Estimated disk use: about {needed} ({free} free on {self.path})."
+        return f"Estimated disk use: about {needed} on {self.path} ({free} free)."
 
 
-def _disk_roots(sb: Starbash) -> list[Path]:
-    """The directories a run grows: the work cache, then the output repos."""
-    roots = [get_user_cache_dir()]
+def _disk_roots(sb: Starbash) -> list[tuple[Path, float]]:
+    """The ``(directory, share of the estimate that lands there)`` a run grows.
+
+    The work cache takes the whole working set; the output repos (``processed``,
+    ``master``) take only the final products (issue #37).
+    """
+    roots: list[tuple[Path, float]] = [(get_user_cache_dir(), 1.0)]
     for kind in ("processed", "master"):
         repo = sb.repo_manager.get_repo_by_kind(kind)
         path = repo.get_path() if repo is not None else None
         if path is not None:
-            roots.append(path)
+            roots.append((path, _OUTPUT_SPACE_SHARE))
     return roots
 
 
-def check_disk_space(sb: Starbash, needed_bytes: int) -> DiskEstimate | None:
-    """Compare ``needed_bytes`` against the free space a run can use.
+def _worse_off(candidate: DiskEstimate, current: DiskEstimate) -> bool:
+    """True when ``candidate`` is the volume a user should be told about.
 
-    Reports the tightest of the volumes involved (they can differ).  Returns
-    ``None`` when no directory could be measured - callers then say nothing
-    rather than guessing.
+    A volume that is short beats one that is not; between two short volumes the
+    bigger shortfall wins, and between two comfortable ones the least free space.
+    """
+    if candidate.short != current.short:
+        return candidate.short
+    if candidate.short:
+        return (
+            candidate.needed_bytes - candidate.free_bytes
+            > current.needed_bytes - current.free_bytes
+        )
+    return candidate.free_bytes < current.free_bytes
+
+
+def check_disk_space(sb: Starbash, needed_bytes: int) -> DiskEstimate | None:
+    """Compare the bytes each volume a run writes against that volume's free space.
+
+    A run's working set lands in the cache while the output repos receive only the
+    final products, so each volume is checked against *its own* share of the
+    estimate.  Comparing the whole estimate with whichever volume had the least free
+    space is what named the wrong drive when the cache was on another one
+    (issue #37).
+
+    Returns the volume that is worst off - the biggest shortfall when any is short,
+    else the least free space - or ``None`` when no directory could be measured
+    (callers then say nothing rather than guessing).
     """
     best: DiskEstimate | None = None
-    for root in _disk_roots(sb):
+    for root, share in _disk_roots(sb):
         try:
             usage = shutil.disk_usage(root)
         except OSError:
             continue
-        if best is None or usage.free < best.free_bytes:
-            best = DiskEstimate(needed_bytes=needed_bytes, free_bytes=usage.free, path=root)
+        estimate = DiskEstimate(
+            needed_bytes=int(needed_bytes * share), free_bytes=usage.free, path=root
+        )
+        if best is None or _worse_off(estimate, best):
+            best = estimate
     return best
 
 

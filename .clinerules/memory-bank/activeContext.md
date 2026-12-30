@@ -1,5 +1,61 @@
 # Active Context
 
+## Current work focus — the pre-run disk warning named the wrong drive (issue #37, **fixed 2026-12-30**)
+
+Issue [#37](https://github.com/geeksville/starbash/issues/37): with
+`STARBASH_CACHE_DIR` on an external drive, starting a run warned *"this run may need
+about 44.7 GB, but only 41.9 GB is free on C:"* — the cache drive had 156 GB free — and
+the estimate was several times the ~7.3 GB the target's cache folder actually held after
+a stack-only run. Two independent faults, both in `src/starbash/plan.py`:
+
+- **The wrong drive.** `check_disk_space()` measured the cache and both output repos, then
+  compared the *whole* estimate with whichever volume had the *least* free space. Almost
+  all of a run's bytes are cache working copies, so an output drive on another (fuller)
+  volume was compared against a number that was never going to land there.
+- **Sizing from the wrong frame.** `estimate_run_bytes()` sized every frame of a session
+  from the session's *representative* image (`image_doc_id`, the first frame that created
+  it). A processed product that happens to sit in the raw folder can be that representative
+  — a 32-bit RGB stack standing in for 16-bit raw sub-frames — so one finished file
+  inflated the whole session.
+
+**Fix.** `_disk_roots()` now returns `(directory, share)`: the cache takes the whole working
+set, the output repos only the final products (`_OUTPUT_SPACE_SHARE = 0.1`). Each volume is
+checked against its own share, and `_worse_off()` reports the one a user should hear about
+(biggest shortfall when any is short, else the least free space);
+`DiskEstimate.describe()` now names the volume its numbers are about. For the size, the
+cheap path (the representative's headers, no file touched) is kept only when that frame
+really is a raw sub-frame — otherwise the session is sized from its own raw frames via
+`Starbash.get_session_images()`, the same selection the pipeline uses. Because
+`get_session_images()` matches one filter/telescope/night rather than one target, `plan.py`
+also drops frames carrying a *different* `OBJECT` (`_is_session_frame`) — the new cube test
+caught another target's same-night frame being counted. The raw/processed test
+(`HISTORY` / `STACKCNT` / `NAXIS` > 2) is now one shared predicate,
+`fits.is_processed_frame()`, used by **both** `app.py` and `plan.py` so they cannot drift.
+
+**Tests.** `test_plan.py`: `TestDiskSpacePerVolume` (a short cache is checked against the
+whole estimate; the issue's 44.7 GB need / 41.9 GB output free / 156 GB cache free layout
+gives **no** warning), `TestEstimateRunBytesSizesRawFrames` (a session whose representative
+is a processed cube estimates the same as the equivalent all-raw session), `TestFrameBytes`
+(the planes formula, moved off the old end-to-end colour test), and
+`test_a_processed_cube_does_not_size_a_session` (replaces
+`test_a_color_frame_costs_more_than_a_mono_one`, which encoded the old
+"a cube counts as raw" behaviour — the pipeline already skipped cubes as light inputs). New
+`test_fits.py` covers `is_processed_frame()`. Design record:
+`doc/plans/disk-space-estimate.md`.
+
+**Verified.** `just lint` clean (basedpyright 0 errors); full suite **1732 passed, 1 skipped**.
+(The 3 local failures and 32 `private/` collection errors were the dev container's broken
+`/mnt/fast_stick` mount — `/home/vscode/.cache/starbash` is a dangling symlink into it; every
+one passes with `STARBASH_CACHE_DIR` pointed at a working directory.)
+
+**Not done.** The estimate is still an upper bound that assumes a first full run: it does not
+look at which doit tasks are already up to date, so re-running only a finished target's later
+stages still reports the whole working set (issue #37's third suggestion). The GUI-triggered
+warning still runs `get_session_images()` per session on the GUI thread, so a very large
+selection can add a short pause before a run starts. A new **`fix-issue` skill**
+(`.agents/skills/fix-issue/SKILL.md`) records the report→merged-PR flow used here.
+
+
 ## Current work focus — a console that cannot encode our output must not kill the command (Sentry STARBASH-4G, **fixed 2026-12-27**)
 
 `sb repo add <path>` on a Windows console whose code page is cp1252 died before

@@ -145,4 +145,16 @@ Implementation and design plans live in `doc/plans/*.md` and are tracked in git.
   same failure when the disk fills *mid-run* (StarNet cannot write its TIFF, then
   doit's `DbmDB.remove()`/`dump()` hit it as well); that shape arrives wrapped, which
   is why `disk_error_cause()` walks the `__cause__`/`__context__` chain.
+- `doc/plans/disk-space-estimate.md` — issue #37: the pre-run disk warning named the
+  wrong drive when `STARBASH_CACHE_DIR` was on another volume, and its estimate could
+  be many times too high. `check_disk_space()` compared the *whole* estimate against
+  whichever volume had the least free space, and `estimate_run_bytes()` sized every
+  frame of a session from the session's representative image — which can be a
+  *processed* file sitting in the raw folder. Fix: each volume is checked against its
+  own share of the estimate (the cache takes the working set, the output repos only
+  the products, `_OUTPUT_SPACE_SHARE`), and a session whose representative is not a
+  raw sub-frame is sized from its own raw frames. The raw/processed test became one
+  shared predicate, `fits.is_processed_frame()`, used by `app.py` and `plan.py`.
+  **Implemented 2026-12-30.**
+
 

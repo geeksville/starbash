@@ -1,5 +1,6 @@
 """Helpers for reading FITS metadata."""
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +10,7 @@ from astropy.io import fits
 __all__ = [
     "SITE_COORD_KEYS",
     "canonical_fits_path",
+    "is_processed_frame",
     "read_dimensions",
     "read_fits_header",
     "resolve_declared_outputs",
@@ -169,6 +171,25 @@ def sanitize_site_coordinates(file_path: str | Path, *, decimals: int = 0) -> bo
         if changed:
             hdul.flush()
         return changed
+
+
+def is_processed_frame(metadata: Mapping[str, Any]) -> bool:
+    """True when a frame looks like a processed product, not a raw sub-frame.
+
+    Processing tools add ``HISTORY`` cards (Siril writes one on every file it
+    saves) and stacking adds ``STACKCNT``; a cube (``NAXIS`` > 2) is how some
+    tooling records time as a third axis.  Such a file must never be consumed as a
+    light frame, so the pipeline skips it (:meth:`Starbash.get_session_images`) and
+    the disk estimate must not size a session of raw sub-frames from one
+    (issue #37) - hence one shared predicate.
+    """
+    if metadata.get("HISTORY") or metadata.get("STACKCNT"):
+        return True
+    try:
+        planes = int(metadata.get("NAXIS", 0))
+    except (TypeError, ValueError):
+        return False
+    return planes > 2
 
 
 def read_dimensions(file_path: str | Path) -> tuple[int, int]:
