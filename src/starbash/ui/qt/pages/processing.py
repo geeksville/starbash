@@ -14,6 +14,7 @@ the cursor on it pops up an in-process preview (see
 from __future__ import annotations
 
 import logging
+import traceback
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QBrush, QColor
@@ -229,15 +230,19 @@ class ProcessingPage(Page):
         Public so the setup wizard can hand the user straight to a run ("Process
         all my targets") without them hunting for the button.
         """
-        # Warn before committing to a run that looks too big for the disk, but
-        # never block it (issue #27).
-        warning = disk_warning(self.sb)
-        if warning is not None and not self._confirm_low_disk(warning.describe()):
-            return
+        try:
+            # Warn before committing to a run that looks too big for the disk, but
+            # never block it (issue #27).
+            warning = disk_warning(self.sb)
+            if warning is not None and not self._confirm_low_disk(warning.describe()):
+                return
 
-        # A run big enough to take hours is worth an "are you sure?"; a small one
-        # is not worth interrupting for (issue #27).
-        if not self._confirm_large_run():
+            # A run big enough to take hours is worth an "are you sure?"; a small one
+            # is not worth interrupting for (issue #27).
+            if not self._confirm_large_run():
+                return
+        except Exception as exc:  # noqa: BLE001 - a click must never die silently
+            self._report_start_failure(exc)
             return
 
         self._busy = True
@@ -260,6 +265,21 @@ class ProcessingPage(Page):
             on_finished=self._on_finished,
             on_failed=self._on_failed,
         )
+
+    def _report_start_failure(self, exc: Exception) -> None:
+        """Say why a run cannot start, instead of leaving the click looking broken.
+
+        Issue #36: with the cache folder unreachable, ``disk_warning`` raised inside the
+        click handler; PySide printed the traceback to a console a GUI user does not
+        have, so the click did nothing at all and the button looked broken.  The run
+        genuinely cannot work without its cache folder, so the reason is shown - and
+        logged, so a genuine bug is not hidden - and no run is started.
+        """
+        logging.error("Could not start a run:\n%s", traceback.format_exc())
+        message = str(exc) or exc.__class__.__name__
+        self._caption.setText(f"Cannot start the run: {message}")
+        self.status.emit(message)
+        self.show_error(message, "Cannot start the run")
 
     def _confirm_low_disk(self, message: str) -> bool:
         """Ask before a run that looks too big for the free space (issue #27).
