@@ -290,6 +290,38 @@ unrelated error passes through) and a `TestStarbashLifecycle` case asserting
 `__exit__` never calls `analytics_exception` for it. Design record:
 `doc/plans/console-encoding.md`.
 
+## Current work focus — clicking **Cancel** now really stops a run (issue #28, **fixed 2026-12-30**)
+
+Issue [#28](https://github.com/geeksville/starbash/issues/28) (0.3.13, Windows): a run started on the
+wrong target could not be stopped from the GUI — **Cancel** only relabelled the caption, and the user
+had to kill `starbash` and `siril-cli`.  Confirmed in the code: `jobs.process_job()` checked its token
+*before* `run_all_stages()` and never again, no core code checked one at all, and nothing killed a
+tool that was already running.
+
+- **Root cause (two gaps).** (1) The token was only ever a *pre-run* check, and `run_all_stages()` is
+  one long call, so a Cancel during it had no effect.  (2) `tool_run_streaming` had no cancel path,
+  and its *timeout* path was itself incomplete: `shell=True` makes the direct child a **shell** that
+  forks the real tool, so `process.kill()` killed only the shell and left the tool (and its output
+  pipes) alive — measured, not assumed.
+- **Fix.** `CancelToken`/`JobCancelled` now live in a Qt-free `src/starbash/cancel.py`, re-exported by
+  `ui/qt/workers.py` so no import site changed.  `Processing(sb, cancel_token=…)` keeps the token and
+  publishes it as `context["cancel_token"]`; `MyReporter.execute_task` (doit's "about to run a task"
+  hook) checks it, so the *next* task never starts; `tool_run_streaming(cancel=…)` kills the running
+  child through `kill_process_tree()` (own process group/session; `taskkill /T` on Windows) and raises
+  `JobCancelled`; `_run_jobs` re-raises the `JobCancelled` doit swallows behind exit code 3, so
+  `Worker.run` reports "Cancelled." and nothing is filed to Sentry.
+- **Tests** (both behavioural ones were confirmed to fail pre-fix):
+  `test_doit.py::TestCancelStopsTheRun` (a real doit run stops before the second task; pre-fix it
+  finished with exit code **0**),
+  `test_tool.py::TestToolRun::test_a_cancelled_tool_is_killed_and_reported_as_cancelled` (a real 30 s
+  child killed in ~0.25 s), plus `test_processing.py::TestRunJobsReportsDoitError`'s cancellation case
+  and `TestContextCarriesTheCancelToken`.
+- **Not done, by decision:** the issue's second half — a *forced* kill (Task Manager, power cut) still
+  loses the finished steps, because doit's `dbm` backend writes its DB only in `Dump()`, which closes
+  the handle.  With Cancel working there is no longer a reason to force-kill a run; the dump-and-reopen
+  fix is written up in the plan for a future follow-up.  The in-process Python tool also cannot be
+  interrupted mid-action (it stops between tasks), and an in-flight reindex is not interrupted either.
+
 ## Current work focus — a full disk is a message, not a crash (Sentry STARBASH-4K **and** STARBASH-4J, **fixed 2026-12-27**)
 
 Two reports, one bug. STARBASH-4K (`op: gui.process`, 0.3.13, Windows) is the disk

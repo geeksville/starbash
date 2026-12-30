@@ -406,6 +406,36 @@ class TestRemapExpectedErrors:
         assert remap_expected_errors(exc) is exc
 
 
+class TestCancelIsNotAFailure:
+    """A user's *Cancel* must reach the front end as itself (issue #28).
+
+    ``Starbash.__exit__`` turns whatever leaves a run into a crash report
+    (``analytics_exception`` -> Sentry) plus a ``UserFacingExit`` -- right for a real failure,
+    wrong for a cancellation: the GUI's worker is waiting for a ``JobCancelled`` so it can say
+    "Cancelled." and file nothing at all.
+    """
+
+    def test_a_job_cancelled_escapes_unchanged(self):
+        from starbash.cancel import JobCancelled
+
+        with pytest.raises(JobCancelled):
+            with Starbash() as _sb:
+                raise JobCancelled()
+
+    def test_nothing_is_filed_to_the_crash_reporter(self, monkeypatch):
+        import starbash.app as app_module
+        from starbash.cancel import JobCancelled
+
+        reported: list[BaseException] = []
+        monkeypatch.setattr(app_module, "analytics_exception", reported.append)
+
+        with pytest.raises(JobCancelled):
+            with Starbash() as _sb:
+                raise JobCancelled()
+
+        assert reported == []
+
+
 class TestStarbashLifecycle:
     """Tests for Starbash lifecycle methods."""
 

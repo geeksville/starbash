@@ -560,6 +560,72 @@ class TestDoitIntegration:
         assert doit.last_error is None
 
 
+class TestCancelStopsTheRun:
+    """A cancelled run must stop at the next task -- issue #28.
+
+    ``MyReporter.execute_task`` is doit's "about to run a task" hook, so a token cancelled
+    there means the *next* task never starts.  Before this fix the GUI checked its token
+    only *before* ``run_all_stages()``: clicking **Cancel** once processing had begun changed
+    nothing but the caption, and the only way to stop the run was to kill the process.
+    """
+
+    def test_the_next_task_never_starts(self, tmp_path):
+        from typing import Any
+
+        from starbash.cancel import CancelToken, JobCancelled
+
+        token = CancelToken()
+        first = tmp_path / "first.txt"
+        second = tmp_path / "second.txt"
+
+        class _ReportingTarget:
+            """The bits of ``Processing`` the reporter touches, plus the token."""
+
+            def __init__(self) -> None:
+                self.cancel_token = token
+                self.results: list[Any] = []
+
+            def set_active_target(self, target: Any) -> None:
+                """Nothing to do: this stand-in keeps no live run state."""
+
+            def add_result(self, result: Any) -> None:
+                self.results.append(result)
+
+        processing = _ReportingTarget()
+
+        def write_first() -> None:
+            first.write_text("done", encoding="utf-8")
+            token.cancel()  # the user clicks Cancel while this task is running
+
+        def write_second() -> None:
+            second.write_text("done", encoding="utf-8")
+
+        doit = StarbashDoit()
+        doit.add_task(
+            {
+                "name": "first_task",
+                "actions": [(write_first, [], {})],
+                "targets": [str(first)],
+                "meta": {"processing": processing},
+            }
+        )
+        doit.add_task(
+            {
+                "name": "second_task",
+                "actions": [(write_second, [], {})],
+                "targets": [str(second)],
+                "task_dep": ["first_task"],
+                "meta": {"processing": processing},
+            }
+        )
+
+        # doit reports "error while running tasks" as exit code 3.
+        assert doit.run(["second_task"]) == 3
+        assert first.exists()
+        assert not second.exists()
+        assert isinstance(doit.last_error, JobCancelled)
+
+
 class TestFileInfoRichLinks:
     """Tests for FileInfo.rich_links - the clickable output links in the run tree."""
 

@@ -8,6 +8,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -17,9 +18,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from starbash import events
+from starbash.cancel import CancelToken, JobCancelled
 from starbash.exception import FilesystemUnavailableError, UserHandledError
 
 logger = logging.getLogger(__name__)
+
+#: How long a cancel-aware tool wait lasts before it re-checks the token: short enough that
+#: *Cancel* feels immediate, long enough not to spin.
+_CANCEL_POLL_SECONDS = 0.25
 
 __all__ = [
     "Tool",
@@ -31,6 +37,7 @@ __all__ = [
     "plain_message",
     "tool_run",
     "tool_run_streaming",
+    "kill_process_tree",
     "tool_run_in_process",
     "publish_tool_progress",
     "quote_executable",
@@ -193,12 +200,47 @@ def tool_emit_logs(lines: str, log_level: int = logging.INFO) -> None:
             logger.log(log_level, f"[tool] {last_lines}")
 
 
+def kill_process_tree(process: subprocess.Popen[str]) -> None:
+    """Kill ``process`` *and* everything it spawned, then reap it.
+
+    :func:`tool_run_streaming` runs its command line through a shell, so the direct child is
+    a shell that forks the real tool.  Killing only the shell leaves the tool running -- and
+    holding the output pipes open, which blocks the reader threads (and the
+    ``process.stdout.close()`` in our ``finally``) until the tool decides to finish.  That is
+    why a cancelled or timed-out recipe used to keep going in the background (issue #28).
+
+    Killing the whole process group takes the tool with it (``start_new_session`` in
+    :func:`tool_run_streaming` puts the child in its own group).  Windows has no equivalent
+    here, so it asks ``taskkill`` for the tree.
+    """
+    if os.name == "nt":
+        # /T kills the tree rooted at this pid; /F skips the confirmation prompt.  Guarded:
+        # a Windows without taskkill (or with it blocked) must still end the tool.
+        with contextlib.suppress(OSError):
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                capture_output=True,
+                check=False,
+            )
+        with contextlib.suppress(OSError):
+            process.kill()  # already gone, or the treekill did it
+    else:
+        try:
+            os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+        except OSError:
+            # The group is already gone (or is not ours): the child alone will do.
+            with contextlib.suppress(OSError):
+                process.kill()
+    process.wait()
+
+
 def tool_run(
     cmd: str,
     cwd: str,
     commands: str | None = None,
     timeout: float | None = None,
     log_out: io.TextIOWrapper | None = None,
+    cancel: CancelToken | None = None,
 ) -> None:
     """Executes an external tool with an optional script of commands in a given working directory."""
     logger.debug(f"Running {cmd} in {cwd}: stdin={commands}")
@@ -222,6 +264,7 @@ def tool_run(
         commands=commands,
         arguments=commands,
         stderr_fixup=_stderr_fixup,
+        cancel=cancel,
     )
 
 
@@ -235,6 +278,7 @@ def tool_run_streaming(
     arguments: str | None = None,
     stderr_fixup: Callable[[list[str], list[str]], list[str]] | None = None,
     stdout_mime: str | None = None,
+    cancel: CancelToken | None = None,
 ) -> None:
     """Execute an external tool, invoking on_line for each stdout line as it arrives.
 
@@ -260,6 +304,10 @@ def tool_run_streaming(
             renderers can skip those frames (see
             :func:`starbash.events.is_structured_stream`).  ``log_out`` still receives
             the raw lines, and ``on_line`` is unaffected.
+        cancel: A front end's cancel token.  When it is triggered the child process is
+            killed and :class:`~starbash.cancel.JobCancelled` is raised, so a *Cancel*
+            click ends the recipe that is already running instead of waiting for it
+            (issue #28).  ``None`` (the CLI) means the tool is never interrupted.
     """
     import queue
     import threading
@@ -280,6 +328,13 @@ def tool_run_streaming(
         text=True,
         cwd=cwd,
         env=env,
+        # Put the child in its own process group/session, so kill_process_tree can take down
+        # the whole tree -- the shell *and* the tool it forked (issue #28).  Both options are
+        # platform-specific, hence the guards.
+        start_new_session=os.name != "nt",
+        creationflags=(
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if os.name == "nt" else 0
+        ),
     )
     assert process.stdout is not None
     assert process.stderr is not None
@@ -320,13 +375,25 @@ def tool_run_streaming(
 
     try:
         while readers_done < 2:
-            remaining = max(0.0, deadline - time.monotonic()) if deadline else None
+            # A cancel-aware wait has to wake up often enough to notice the user's
+            # *Cancel* even while the tool prints nothing for minutes.
+            wait = _CANCEL_POLL_SECONDS if cancel is not None else None
+            if deadline is not None:
+                remaining = max(0.0, deadline - time.monotonic())
+                wait = remaining if wait is None else min(remaining, wait)
             try:
-                stream_name, line = line_queue.get(timeout=remaining)
+                stream_name, line = line_queue.get(timeout=wait)
             except queue.Empty:
-                process.kill()
-                process.wait()
-                raise RuntimeError(f"Tool timed out after {timeout} seconds")
+                if deadline is not None and time.monotonic() >= deadline:
+                    kill_process_tree(process)
+                    raise RuntimeError(f"Tool timed out after {timeout} seconds")
+                if cancel is not None and cancel.is_cancelled():
+                    # End the child *now*: a recipe can run for minutes, and the user
+                    # asked for the run to stop.  The caller reports this as
+                    # "Cancelled.", never as a failure (issue #28).
+                    kill_process_tree(process)
+                    raise JobCancelled()
+                continue
             if line is None:  # EOF for one of the streams
                 readers_done += 1
                 continue
@@ -351,10 +418,7 @@ def tool_run_streaming(
         # A log file may live on a removable or network filesystem. If that
         # filesystem disappears, terminate the child rather than leaving the
         # external tool running after the logging failure.
-        try:
-            process.kill()
-        finally:
-            process.wait()
+        kill_process_tree(process)
         raise FilesystemUnavailableError("writing tool output", exc) from exc
     finally:
         process.stdout.close()

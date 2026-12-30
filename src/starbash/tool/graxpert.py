@@ -159,4 +159,10 @@ class GraxpertExternalTool(ExternalTool):
         # Arguments look similar to: graxpert -cmd background-extraction -output /tmp/testout tests/test_images/real_crummy.fits
         cmd = f"{quote_executable(self.executable_path)} {expanded}"
 
-        tool_run(cmd, cwd, timeout=self.timeout, log_out=log_out)
+        tool_run(
+            cmd,
+            cwd,
+            timeout=self.timeout,
+            log_out=log_out,
+            cancel=context.get("cancel_token"),
+        )
