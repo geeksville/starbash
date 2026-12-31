@@ -412,3 +412,25 @@ if __name__ == "__main__":
         sys.exit(1)
     else:
         print("All tests passed!")
+
+
+class TestTheRecipeHttpCache:
+    """A recipe fetched from a floating branch URL must not be cached forever."""
+
+    def test_the_shared_session_revalidates_instead_of_caching_forever(self):
+        """``toml_repo``'s session defaults to ``expire_after = -1`` (never expire).
+
+        That pins a ``.../refs/heads/main/...`` recipe to whatever was first downloaded, so
+        a pushed recipe fix never arrives - issue #31's fix was invisible for exactly that
+        reason.  The assertion is the *relationship* (it has to expire), not a number.
+        """
+        from toml_repo.http_client import http_session
+
+        from starbash.toml import configure_http_cache
+
+        configure_http_cache()
+
+        expire_after = http_session.settings.expire_after
+        assert expire_after is not None, "the recipe cache must expire"
+        assert expire_after != -1, "the recipe cache must expire"
+        assert expire_after.total_seconds() > 0

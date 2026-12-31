@@ -49,7 +49,7 @@ from starbash.os import make_output_encoding_safe, symlink_or_copy
 from starbash.paths import get_user_cache_dir, get_user_config_dir, get_user_config_path
 from starbash.score import ScoredCandidate, score_candidates
 from starbash.selection import Selection, build_search_conditions
-from starbash.toml import toml_from_template
+from starbash.toml import configure_http_cache, toml_from_template
 from starbash.tool import init_tools
 from starbash.url import make_file_url
 from starbash.windows import windows_init
@@ -284,6 +284,9 @@ class Starbash:
 
     def _init_repos(self) -> None:
         """Initialize all repositories managed by the RepoManager."""
+        # A recipe fetched from a floating branch URL must not be cached forever, or a
+        # pushed recipe fix can never reach this user (see configure_http_cache).
+        configure_http_cache()
         self.repo_manager = RepoManager()
         self.repo_manager.add_repo("pkg://defaults")
 

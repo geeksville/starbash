@@ -239,3 +239,12 @@ Implementation and design plans live in `doc/plans/*.md` and are tracked in git.
   core back out of the star layer, written to a second veralux output
   (`hms_starmask_<palette>.fits`) that `merge_stars` now reads **only** (owner's choice - users
   may need to reprocess) and `thumbnail` excludes.  Submodule pushes pending.
+- `doc/plans/recipe-http-cache.md` — found while verifying issue #31: `toml_repo`'s shared
+  `requests_cache.CachedSession` has the library default `expire_after = -1` (**never expire**), so
+  every fetched recipe file is pinned to whatever was downloaded first.  Harmless for the
+  version-tagged standard recipes (a new release is a new URL) but not for the floating
+  `.../refs/heads/main/...` URL VeraLux comes from - a pushed recipe fix stayed invisible, and the
+  next `sb process auto` still failed in `merge_stars` with no logs.  **Fixed 2026-12-30**:
+  `configure_http_cache()` in `starbash/toml.py` (called from `Starbash._init_repos()`) gives the
+  session a 5-minute expiry, keeping `stale_if_error=True` for offline use.  The durable fix
+  belongs in `toml_repo` itself (needs its own release + pin bump).
