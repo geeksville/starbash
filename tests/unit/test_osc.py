@@ -73,6 +73,26 @@ class TestTheStackStageDoesNotInvalidateItself:
 
         assert frame.stat().st_mtime == old
 
+    def test_the_declared_merged_sequence_is_created_for_a_single_sequence(
+        self, monkeypatch, tmp_path
+    ):
+        """The recipe declares ``r_all_<band>.seq``, but one sequence is never merged.
+
+        Siril's ``merge`` needs two sequences, so nothing created that declared output for
+        a single-session target - and a declared output that is never produced makes doit
+        treat the task as out of date *forever*, which is why the stage re-stacked on
+        every single run.  The applied sequence is copied to the declared name instead.
+        """
+        _, _, _ = self._prepare(monkeypatch, tmp_path)
+        applied = tmp_path / "r_r_Ha_bkg_pp_light_s80_.seq"
+        applied.write_text("I 1\n", encoding="utf-8")
+
+        osc.make_stacked(["ha"], "Ha", "stacked_Ha", "ha")
+
+        declared = tmp_path / "r_all_ha_.seq"
+        assert declared.exists(), "the recipe's declared output was never created"
+        assert declared.read_text(encoding="utf-8") == applied.read_text(encoding="utf-8")
+
     def test_the_simple_osc_path_also_runs_as_two_halves(self, monkeypatch, tmp_path):
         """``variant is None`` (the plain ``stack_osc`` stage) never builds a merge list.
 
