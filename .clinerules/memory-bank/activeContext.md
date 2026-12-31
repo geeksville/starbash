@@ -1,6 +1,6 @@
 # Active Context
 
-## Current work focus — the stack stage invalidated itself, so every run re-stacked (**fixed 2026-12-30**)
+## Current work focus — the stack stage re-ran on every run (**fixed 2026-12-30**)
 
 A second `sb process auto` on an up-to-date target re-stacked and reprocessed everything
 downstream; `sb process doit list --status` showed exactly one task needing to run
@@ -32,15 +32,40 @@ downstream; `sb process doit list --status` showed exactly one task needing to r
   The split marker is the one the broadband path already relies on.  Plan:
   `doc/plans/stack-self-invalidation.md`; PR #50.
 - **Tests.**  `tests/unit/test_osc.py` was an empty stub - which is why nothing caught this.  It now
-  covers the bump between the halves (fails before the fix: `assert 1 == 2`), that the declared
-  `r_all_ha_.seq` is created for a single-sequence target (also fails before the fix), that the
-  frames keep
-  their mtime, and that the plain `stack_osc` path (`variant is None`) also runs as two halves -
-  basedpyright caught an unbound `seqs_to_merge` there, which would have broken every non-duo
-  target, so a test now guards it.  `just lint` clean; full suite 1794 passed, 1 skipped.
-- **Not done.**  The two "cleaner" alternatives are recorded in the plan: registering a scratch copy
-  of the sequence (changes the Siril command sequence), and declaring the frames as the stage's
-  outputs (needs wildcard output support, which the recipe itself notes as a gap).
+  covers the declared `r_all_ha_.seq` being created for a single-sequence target (fails before the
+  fix - the file is never written), the bump between the halves (also fails before the fix:
+  `assert 1 == 2`), that the frames keep their mtime, and that the plain `stack_osc` path
+  (`variant is None`) also runs as two halves - basedpyright caught an unbound `seqs_to_merge`
+  there, which would have broken every non-duo target, so a test now guards it.  `just lint` clean;
+  full suite 1795 passed, 1 skipped.
+- **Lesson.**  Ask doit for a task's real `targets` and `file_dep` before reasoning about why it
+  re-runs: the first diagnosis here named a real but secondary cause and cost the user two runs.
+
+
+
+## Current work focus — a floating recipe URL was cached forever (found via #31, **fixed 2026-12-30**)
+
+While verifying issue #31 the recipe fix was pushed to `siril-scripts` and the next `sb process auto`
+still used the old recipe.  `toml_repo`'s shared session is
+`requests_cache.CachedSession(stale_if_error=True, use_cache_dir=True)` with the library default
+**`expire_after = -1` (never expire)**, so every fetched recipe file is pinned to whatever was
+downloaded first.  Proven directly: through the session `from_cache = True` and no `hms_starmask`,
+while a request straight to GitHub already had it.  Harmless for the version-tagged standard recipes
+(a new release is a new URL) but not for the floating `.../refs/heads/main/...` URL VeraLux is
+fetched from - a recipe fix could stay invisible indefinitely, and it made the "a push reaches users
+immediately" claim in `doc/plans/veralux-core-clipping.md` false.
+
+- **Fix.**  `starbash/toml.py`'s `configure_http_cache()`, called from `Starbash._init_repos()`
+  before any repo loads, sets `expire_after` to 5 minutes; `stale_if_error=True` still keeps a
+  downloaded repo working offline - measured by expiring an entry and failing every request: the
+  session tried the network (`Request for URL ... failed; using cached response`) and then served
+  the cached copy (`served=200 from_cache=True`), so offline use is unaffected.
+  `tests/unit/test_toml.py::TestTheRecipeHttpCache` asserts the relationship that was broken (not
+  `None`, not `-1`, a positive interval).  Plan: `doc/plans/recipe-http-cache.md`.
+- **Not done.**  The durable fix belongs in `toml_repo` itself (a released PyPI dependency, so it
+  needs its own release and a pin bump, like the 0.1.9 config-write fix); and an already-stale entry
+  still has to be deleted by hand (`http_session.cache.delete(urls=[...])`), because the expiry only
+  applies from the next fetch.
 
 
 

@@ -239,18 +239,27 @@ Implementation and design plans live in `doc/plans/*.md` and are tracked in git.
   core back out of the star layer, written to a second veralux output
   (`hms_starmask_<palette>.fits`) that `merge_stars` now reads **only** (owner's choice - users
   may need to reprocess) and `thumbnail` excludes.  Submodule pushes pending.
+- `doc/plans/recipe-http-cache.md` — found while verifying issue #31: `toml_repo`'s shared
+  `requests_cache.CachedSession` has the library default `expire_after = -1` (**never expire**), so
+  every fetched recipe file is pinned to whatever was downloaded first.  Harmless for the
+  version-tagged standard recipes (a new release is a new URL) but not for the floating
+  `.../refs/heads/main/...` URL VeraLux comes from - a pushed recipe fix stayed invisible, and the
+  next `sb process auto` still failed in `merge_stars` with no logs.  **Fixed 2026-12-30**:
+  `configure_http_cache()` in `starbash/toml.py` (called from `Starbash._init_repos()`) gives the
+  session a 5-minute expiry, keeping `stale_if_error=True` for offline use.  The durable fix
+  belongs in `toml_repo` itself (needs its own release + pin bump).
 - `doc/plans/stack-self-invalidation.md` — a second `sb process auto` on an up-to-date target
   re-stacked and reprocessed everything downstream.  **Two causes.**  (1) The recipe declares
   `r_all_ha_.seq` as a job output, but `make_stacked()` only runs `merge … all_ha` for two or more
   sequences (Siril's `merge` needs two), so a single-session target never created it - and a
-  declared target that does not exist makes doit treat the task as out of date **forever**
-  (proven: with that file present and the dependency older than the outputs, `doit list --status`
-  reports every task `U`).  (2) Siril's `seqapplyreg` rewrites the sequence it is given, which is
-  the task's `file_dep`, so the stage also rewrote its own dependency after writing its outputs
+  declared target that does not exist makes doit treat the task as out of date **forever** (proven:
+  with that file present and the dependency older than the outputs, `doit list --status` reports
+  every task `U`).  (2) Siril's `seqapplyreg` rewrites the sequence it is given, which is the
+  task's `file_dep`, so the stage also rewrote its own dependency after writing its outputs
   (measured on a synthetic sequence: `stack` leaves it at the identical nanosecond).  **Fixed
   2026-12-30**: `make_stacked()` copies the applied sequence to the declared name when nothing was
   merged, and runs the script as two halves with the sequence's mtime bumped in between
   (`_age_sequences`).  Task fingerprints were measured stable (0 of 24 differ) and the config
   writes ruled out.  Tests in `tests/unit/test_osc.py` (previously an empty stub); the first
-  version of the fix had an unbound `seqs_to_merge` in the non-duo path, which basedpyright
-  caught and a test now covers.
+  version of the fix had an unbound `seqs_to_merge` in the non-duo path, which basedpyright caught
+  and a test now covers.
