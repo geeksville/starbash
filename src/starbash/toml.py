@@ -13,8 +13,28 @@ from tomlkit.toml_file import TOMLFile
 from starbash import url
 
 __all__ = [
+    "configure_http_cache",
     "toml_from_template",
 ]
+
+
+def configure_http_cache() -> None:
+    """Keep the recipe HTTP cache fresh enough that a pushed recipe is actually seen.
+
+    ``toml_repo``'s shared session is a ``requests_cache.CachedSession`` whose default
+    ``expire_after`` is ``-1``: **never expire**.  That is harmless for the version-tagged
+    URLs the standard recipes come from (a new release is a new URL), but a recipe fetched
+    from a floating ``.../refs/heads/main/...`` URL - the VeraLux recipe is - would then be
+    pinned to whatever was first downloaded, so a recipe fix could never reach a user
+    (issue #31's fix was invisible for exactly that reason).  A short expiry revalidates
+    moving refs, while ``stale_if_error=True`` keeps the offline behaviour the cache exists
+    for.
+    """
+    from datetime import timedelta
+
+    from toml_repo.http_client import http_session
+
+    http_session.settings.expire_after = timedelta(minutes=5)
 
 
 class AsTomlMixin(ABC):
