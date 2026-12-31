@@ -1,5 +1,88 @@
 # Active Context
 
+## Current work focus — VeraLux flattened galaxy cores to white (issue #31, **fixed 2026-12-30**)
+
+Issue [#31](https://github.com/geeksville/starbash/issues/31) (0.3.13/0.3.15, Seestar S50 data,
+M51): galaxy cores came out pure white although the stack's brightest core pixel is only about
+5% of full scale.  The reporter (M.J. Johnson, diagnosis written with an AI assistant) measured
+a 19x19 box on each core: **40% of it clipped** as the pipeline runs, **0%** with the last
+scaling step skipped - and 22%/0% on the companion.
+
+- **Root cause 1 (verified, in the recipe repo - not in starbash).**
+  `adaptive_output_scaling()` in `siril-scripts/processing/VeraLux_HyperMetric_Stretch.py`
+  computes `scale_safety = (TARGET_HARD=1.0 - PEDESTAL) / (P99.99 - global_floor)` and then
+  `np.clip((c - floor) * final_scale + PEDESTAL, 0, 1)`, so **the 99.99th-percentile pixel lands
+  exactly on white and everything above it is flattened**.  That is deliberate "Star-Safe /
+  Anti-Bloat" behaviour for *point* sources - but starbash runs the stage on the **starless**
+  picture (its `after`/`filename` rules), so the brightest 0.01% *is* the galaxy core.  It is a
+  big fraction because 0.01% of a 1080x1920 frame is ~207 pixels while a 19x19 box holds 361.
+  Reproduced against the shipped functions (AST-extracted, no PyQt needed, synthetic M51-like
+  frame): starless 7.5% of the box clipped, with stars present 0.6%, `scientific` mode 0.0% -
+  the issue's three claims in order.
+- **Root cause 2 (the reporter's measurement).** StarNet classified M51's core as a star and
+  moved ~2/3 of its peak light into the star mask, which `merge_stars` then stretches hard and
+  screen-blends back, washing the core out even with root cause 1 fixed.  Their own
+  `galaxy_finish` recipe fixes it with `return_cores()`; they offered it under GPL-3.
+- **Fix, phase 1.** A monotone exponential shoulder replaces the hard clip: below
+  `highlight_knee` (a new stage parameter, default 0.90; **1.0 restores the old hard clip**)
+  nothing changes at all, above it the output converges to white asymptotically, so an extended
+  bright object keeps relative detail while stars still reach white.  Verified: box clipped
+  7.5% -> 0.0%, flat plateau 7.5% -> 0.3%, with-stars image max 0.9688 (was 1.0000), one 50.0 hot
+  pixel moves the box max by 0.37% (the reporter's "scale to the true maximum" alternative: 3.2%,
+  which is why the ceiling stays percentile-driven - and it also drops stars to ~0.885).
+- **Fix, phase 2b (the owner chose this over a new stage or shipping their recipe).**  The
+  veralux script itself gained a **numpy-only** port of the detector (`large_objects` on an
+  8-px tile grid: blur, median + 5 MAD, components >= 80 tiles = 5120 px; `restore_cores` moves
+  a radial share - `core_protection`, default 24 px, 0 = off - of the mask's light back into the
+  starless picture *before* the stretch).  It writes the corrected layer to a **second output**
+  (`hms_starmask_<palette>.fits`), and `merge_stars` now reads **only** that name (the owner's
+  call: users may need to reprocess), while `thumbnail` excludes it - it follows
+  `(veralux|merge_stars).*` with no filename filter and would otherwise thumbnail the mask.
+  scipy is deliberately not used: it is not a starbash dependency, only transitive.
+- **A real bug the new test found.**  The detector's threshold is `median + 5 * MAD`; on a
+  noiseless frame the MAD is exactly 0, so *every* tile above zero qualified and a single star's
+  blur halo became a 222-tile "large object".  Fixed with a relative floor under the spread.
+- **The sandbox found four more real bugs - the sandbox is not Python.**  `starbash_main()`
+  runs under RestrictedPython (`import sirilpy` is remapped to `starbash.sim_siril`), which
+  provides no `getattr`, `tuple` or `zip`, no for-loop unpacking (
+  `NameError: _iter_unpack_sequence_`), and returns **`None` for a missing attribute** rather
+  than raising.  The first version used the first three and two `for row, col in <pairs>`
+  loops; all five failed at run time *while `just lint` and the whole suite were green*, since
+  a test that calls the script's functions directly cannot see a missing builtin.  Fixed - the
+  fallback is now `parameter_number(value, default)`, testing `is None` and never falsiness so
+  an explicit `core_protection = 0` is not mistaken for 'unset' - and
+  `TestTheScriptInTheSandbox` compiles the shipped script with the real policy and drives
+  `starbash_main()` against a fake context: both outputs written, the core's light moved out of
+  the star layer, and a context whose toml lacks both new parameters still runs.
+- **Tests.**  New `tests/unit/test_veralux_stretch.py` (20 tests) loads the shipped script's
+  math by AST-selecting its definitions, so a rename fails loudly instead of silently skipping;
+  it covers the clipping (0% box clipping, no flat plateau, stars still white, hot-pixel
+  robustness, the `1.0` escape hatch) and the recovery (a core is an object and a star is not;
+  light moves with the conservation invariant `moved + remaining == starless + stars`; a quiet
+  star field is byte-identical; a dim object beside a brighter one is left alone; `.fits`/`.fit`
+  derivation; an astropy write/read round trip; and the wiring - the two recipes must expand to
+  the *same* mask filename, `merge_stars` must not name the raw mask, and `thumbnail` must
+  exclude it).  Fixtures in `test_merge_stars.py`/`test_broadband.py` were renamed to
+  `hms_starmask_SHO.fits` (an honest update: the recipe's input genuinely changed).
+  `just lint` clean (0 basedpyright errors); full suite **1791 passed, 1 skipped**.
+- **Delivery (both halves matter).**  `siril-scripts` is fetched from a floating
+  `.../refs/heads/main` URL, so a push there reaches every user's next run with no starbash
+  release; the standard recipes come from a **version-tagged** URL, so the `merge_stars` change
+  only reaches a user when a new starbash release ships.  In between, a released `merge_stars`
+  still blends the *raw* mask while the live script has already moved that light back into the
+  starless picture - counting it twice, so the core comes out brighter than today until the user
+  upgrades *and* reprocesses.  The owner accepted exactly this, and it bit immediately in
+  development: with the *local* `starbash-recipes` checkout and VeraLux still fetched from the
+  unpushed remote, `merge_stars` failed with **no logs at all** (its expansion reads the new
+  mask file, which the old recipe never wrote - the per-target log records nothing at all), so
+  the `siril-scripts` push must land before anything relies on the new mask name.
+- **Not done.**  Phase 2c (shipping their `galaxy_finish` as an optional finishing recipe) was not
+  taken; phase 2a (a new core-recovery stage) was rejected as more churn than the outcome needs.
+  The recipe repo's `starbash-recipes`/`siril-scripts` commits still need pushing by their owner
+  before the starbash PR's submodule pointers can reference them.
+
+
+
 ## Current work focus — an unreachable cache folder made *Run* a silent no-op (issue #36, **fixed 2026-12-30**)
 
 Issue [#36](https://github.com/geeksville/starbash/issues/36): on Windows with `STARBASH_CACHE_DIR`

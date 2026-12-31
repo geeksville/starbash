@@ -38,7 +38,9 @@ def _run_merge(
     starless_path = tmp_path / "hms_starless_SHO.fits"
     fits.PrimaryHDU(starless).writeto(starless_path)
 
-    # The starnet mask's star; the recipe flattens it to neutral luminance.
+    # The corrected star layer: VeraLux's second output (hms_starmask_*), which the
+    # recipe reads in place of starnet's raw starmask_* (starbash issue #31).  The
+    # recipe flattens it to neutral luminance.
     mask = np.zeros((3, 32, 32), dtype=np.float32)
     mask[:, 16, 16] = mask_star
     if extra_halo_pixels > 0:
@@ -46,7 +48,7 @@ def _run_merge(
         # simulating a bright P99-scaled SHO starmask with a bloated star halo.
         mask[:, 15:18, 15:18] = 0.5
         mask[:, 16, 16] = 1.0
-    starmask = tmp_path / "starmask_SHO.fits"
+    starmask = tmp_path / "hms_starmask_SHO.fits"
     fits.PrimaryHDU(mask).writeto(starmask)
 
     broadband_rows = []

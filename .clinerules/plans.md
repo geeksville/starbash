@@ -228,3 +228,14 @@ Implementation and design plans live in `doc/plans/*.md` and are tracked in git.
 
 
 
+- `doc/plans/veralux-core-clipping.md` — issue #31: VeraLux's star-safe expansion mapped the
+  99.99th percentile **exactly onto white** and clipped everything above it, which is harmless
+  when those pixels are star cores but flattens an *extended* object - and starbash runs the
+  stage on the starless picture, so the core **is** the brightest 0.01%.  The reporter measured
+  40% of a 19x19 core box clipped and 0% with that last step skipped.  **Phases 1 and 2b
+  implemented 2026-12-30**: a `soft_shoulder()` exponential highlight knee (`highlight_knee`,
+  0.90; 1.0 = the old hard clip) in the `siril-scripts` script, plus a numpy-only
+  `restore_cores()`/`large_objects()` that moves the light star removal stole from a galaxy
+  core back out of the star layer, written to a second veralux output
+  (`hms_starmask_<palette>.fits`) that `merge_stars` now reads **only** (owner's choice - users
+  may need to reprocess) and `thumbnail` excludes.  Submodule pushes pending.
