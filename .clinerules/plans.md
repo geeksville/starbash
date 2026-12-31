@@ -239,3 +239,15 @@ Implementation and design plans live in `doc/plans/*.md` and are tracked in git.
   core back out of the star layer, written to a second veralux output
   (`hms_starmask_<palette>.fits`) that `merge_stars` now reads **only** (owner's choice - users
   may need to reprocess) and `thumbnail` excludes.  Submodule pushes pending.
+- `doc/plans/stack-self-invalidation.md` — a second `sb process auto` on an up-to-date target
+  re-stacked and reprocessed everything downstream.  Siril's `seqapplyreg` stores the applied
+  registration data in the sequence it is given, and that sequence file is the stack task's
+  `file_dep`; run as one script, the stage rewrote its own dependency *after* writing its outputs,
+  so doit saw the dependency as newer than the target and re-ran the stage - and everything
+  downstream - on every run.  Measured: the frames date from 15:06 (untouched), `stacked_Ha.fits`
+  from 18:47, the sequence manifest from **18:57**.  **Fixed 2026-12-30**: `make_stacked()` runs the
+  script as two halves and bumps the sequence's mtime in between (`_age_sequences`), the same split
+  the broadband path already relies on.  Task fingerprints were measured stable (0 of 24 differ),
+  and the config writes were ruled out.  Tests in `tests/unit/test_osc.py` (previously an empty
+  stub); the first version of the fix had an unbound `seqs_to_merge` in the non-duo path, which
+  basedpyright caught and a test now covers.

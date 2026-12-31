@@ -1,5 +1,40 @@
 # Active Context
 
+## Current work focus — the stack stage invalidated itself, so every run re-stacked (**fixed 2026-12-30**)
+
+A second `sb process auto` on an up-to-date target re-stacked and reprocessed everything
+downstream; `sb process doit list --status` showed exactly one task needing to run
+(`stack_single_duo_lbn354`) with every other task `U`.
+
+- **Root cause (measured).**  Siril's `seqapplyreg` stores the applied registration data in the
+  sequence it is given, and that sequence file is the stack task's `file_dep`.  `make_stacked()` ran
+  `register`/`seqapplyreg`/`stack` as one `siril.run()`, so the stage rewrote its own dependency
+  *after* writing its outputs - doit compares mtimes, so the dependency was newer than the target
+  and the stage was stale on the very next run, taking everything downstream with it.  The mtimes
+  prove it: the frames date from 15:06 (never touched), `stacked_Ha.fits` from 18:47, the sequence
+  manifest from **18:57** - and `seqextract`'s own frames were still 15:06, so `seqextract` had not
+  run: the stack rewrote its own input.
+- **Ruled out, with measurements.**  Task fingerprints are stable (building the graph twice gave 0
+  differences of 24; `context["parameters"]` is per-stage via `as_obj_for_stage`), and the target
+  config is not the culprit (`main.toml` is correctly not rewritten when unchanged; only a stage's
+  *input files* become `file_dep`, so `about.toml`/`sessions.toml` being rewritten every run - the
+  latter grows by two trailing newlines - cannot invalidate anything).
+- **Fix.**  `make_stacked()` splits the script at the `stack` command and runs it as two halves,
+  bumping the sequence's mtime in between (`_age_sequences`), so the manifest always looks older
+  than the picture it produced.  The frames are untouched: the manifest is a derived index, not the
+  data.  The split marker is the one the broadband path already relies on.  Plan:
+  `doc/plans/stack-self-invalidation.md`; PR #50.
+- **Tests.**  `tests/unit/test_osc.py` was an empty stub - which is why nothing caught this.  It now
+  covers the bump between the halves (fails before the fix: `assert 1 == 2`), that the frames keep
+  their mtime, and that the plain `stack_osc` path (`variant is None`) also runs as two halves -
+  basedpyright caught an unbound `seqs_to_merge` there, which would have broken every non-duo
+  target, so a test now guards it.  `just lint` clean; full suite 1794 passed, 1 skipped.
+- **Not done.**  The two "cleaner" alternatives are recorded in the plan: registering a scratch copy
+  of the sequence (changes the Siril command sequence), and declaring the frames as the stage's
+  outputs (needs wildcard output support, which the recipe itself notes as a gap).
+
+
+
 ## Current work focus — VeraLux flattened galaxy cores to white (issue #31, **fixed 2026-12-30**)
 
 Issue [#31](https://github.com/geeksville/starbash/issues/31) (0.3.13/0.3.15, Seestar S50 data,
